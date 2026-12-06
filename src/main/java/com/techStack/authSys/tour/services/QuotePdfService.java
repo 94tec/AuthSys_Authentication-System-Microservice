@@ -67,7 +67,14 @@ public class QuotePdfService {
             ByteArrayOutputStream os = new ByteArrayOutputStream();
             PdfRendererBuilder builder = new PdfRendererBuilder();
             builder.useFastMode();
-            builder.withHtmlContent(html, null);
+            //builder.withHtmlContent(html, null);
+            org.jsoup.nodes.Document jsoupDoc = org.jsoup.Jsoup.parse(html);
+            jsoupDoc.outputSettings().syntax(org.jsoup.nodes.Document.OutputSettings.Syntax.xml);
+            builder.withW3cDocument(
+                    com.openhtmltopdf.util.XRLog.class != null
+                            ? new org.jsoup.helper.W3CDom().fromJsoup(jsoupDoc)
+                            : null,
+                    null);
             builder.toStream(os);
             builder.run();
 

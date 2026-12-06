@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html xmlns:th="http://www.thymeleaf.org"
       th:replace="~{pdf/quotation-layout :: layout(content=~{::#quotation-content})}">
-<head><meta charset="UTF-8"/><title th:text="${subject != null ? subject : 'Safari Quotation'}">Kivana Trails & Safaris Quotation</title></head>
+<head><meta charset="UTF-8"/><title th:text="${subject != null ? subject : 'Safari Quotation'}">Kivana Trails &amp; Safaris Quotation</title></head>
 <body>
 <div id="quotation-content">
     <div th:replace="~{pdf/quotation/quotation-document :: document}"></div>
