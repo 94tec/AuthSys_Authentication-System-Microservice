@@ -71,8 +71,9 @@
 
                 </tr>
 
-                <tr th:if="${mpesaAccount != null
-                             and !#strings.isEmpty(mpesaAccount)}">
+                <tr th:if="$or (mpesaAccount != null
+                        and !#strings.isEmpty(mpesaAccount))}">
+
 
                     <td width="35%"
                         style="

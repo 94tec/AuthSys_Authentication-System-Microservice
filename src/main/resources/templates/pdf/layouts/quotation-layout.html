@@ -28,14 +28,14 @@
         .footer-right { text-align:right; }
         .qr-code { width:52px;height:52px; }
     </style></head>
-<body th:fragment="layout(content)">
+<body>
 <div class="page">
     <header class="header"><table class="header-table" role="presentation"><tr>
         <td class="logo-cell">
             <img th:if="${logoBase64 != null and !#strings.isEmpty(logoBase64)}" class="logo"
                  th:src="${'data:image/png;base64,' + logoBase64}" alt="Kivana Trails and Safaris"/>
             <div th:unless="${logoBase64 != null and !#strings.isEmpty(logoBase64)}">
-                <div class="brand-fallback">KIVANA</div><div class="brand-tagline">TRAILS &amp; SAFARIS · EXPLORE BEYOND BORDERS</div>
+                <div class="brand-fallback">KIVANA</div><div class="brand-tagline">Trails &amp; Safaris · EXPLORE BEYOND BORDERS</div>
             </div></td>
         <td class="company-meta"><strong>Kivana Trails &amp; Safaris</strong><br/>
             <span th:text="${companyAddress != null ? companyAddress : 'Mtwapa, Kenya'}">Mtwapa, Kenya</span><br/>
@@ -45,6 +45,6 @@
     <main><th:block th:replace="${content}"></th:block></main>
 </div>
 <footer class="footer"><table class="footer-table" role="presentation"><tr>
-    <td class="footer-left">Kivana Trails &amp; Safaris · <span th:text="${companyAddress != null ? companyAddress : 'Mtwapa, Kenya'}">Mtwapa, Kenya</span> · Electronically generated quotation; no signature required.</td>
+    <td class="footer-left">Kivana Trails &amp; Safaris Quotation · <span th:text="${companyAddress != null ? companyAddress : 'Mtwapa, Kenya'}">Mtwapa, Kenya</span> · Electronically generated quotation; no signature required.</td>
     <td class="footer-right"><img th:if="${qrCodeBase64 != null and !#strings.isEmpty(qrCodeBase64)}" class="qr-code" th:src="${'data:image/png;base64,' + qrCodeBase64}" alt="Quotation verification QR"/></td>
 </tr></table></footer></body></html>
