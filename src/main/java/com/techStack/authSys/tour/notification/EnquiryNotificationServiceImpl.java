@@ -153,7 +153,7 @@ public class EnquiryNotificationServiceImpl implements EnquiryNotificationServic
         return emailService.sendTemplatedEmail(
                         enquiry.getEmail(),
                         String.format("Your quote for %s is ready", tourName),
-                        "emails/enquiries/quote-ready",
+                        "pdf/quotation/safari-quotation",
                         vars
                 )
                 .doOnSuccess(v -> log.info("Quote-ready notice sent for quote {}", quote.getId()))
@@ -162,7 +162,6 @@ public class EnquiryNotificationServiceImpl implements EnquiryNotificationServic
                     return Mono.empty();
                 });
     }
-
 
     @Override
     public Mono<Void> sendAppreciationNote(TourEnquiry enquiry, String tourName) {

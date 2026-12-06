@@ -35,10 +35,8 @@ public class EnquiryQuoteService {
     private final EnquiryActivityService activityService;
     private final EnquiryOwnershipGuard ownershipGuard;
     private final QuoteStatusTransitions quoteTransitions;
-    //private final EnquiryStatusTransitions transitions;
     private final EnquiryNotificationService notificationService;
     private final TransactionTemplate transactionTemplate;
-
     private final QuotePdfService quotePdfService;
 
     @Value("${app.frontend-base-url}")

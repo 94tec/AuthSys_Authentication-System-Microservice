@@ -37,7 +37,7 @@ public class EnquiryBookingService {
     private final TourEnquiryRepository enquiryRepository;
     private final TourAvailabilityRepository availabilityRepository;
     private final BookingRepository bookingRepository;
-    private final BookingService bookingService; // for generateBookingReference()
+    private final BookingService bookingService;
     private final EnquiryActivityService activityService;
     private final EnquiryNotificationService notificationService;
     private final TransactionTemplate transactionTemplate;
