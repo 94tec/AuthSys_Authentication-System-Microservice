@@ -528,6 +528,7 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(Exception.class)
     public Mono<ResponseEntity<Map<String, Object>>> handleGenericException(
             Exception ex, ServerWebExchange exchange) {
+        log.error("Unhandled exception", ex);
 
         Instant now = clock.instant();
         String email = extractEmailFromRequest(exchange);
