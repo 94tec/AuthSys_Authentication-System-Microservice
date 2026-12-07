@@ -311,6 +311,8 @@ public class GlobalExceptionHandler {
         String email = extractEmailFromRequest(exchange);
         String operation = determineOperation(exchange);
 
+        logUnexpected(ex, exchange);
+
         return (operation.equals("authentication")
                 ? authenticationErrorHandler.handleAuthenticationError(ex, email)
                 : registrationErrorHandler.handleRegistrationError(ex, email))
@@ -328,6 +330,7 @@ public class GlobalExceptionHandler {
         String email = extractEmailFromRequest(exchange);
         String operation = determineOperation(exchange);
 
+        logUnexpected(ex, exchange);
         log.error("Database error at {} during {} for {}: {}",
                 now, operation, sanitizeEmail(email), ex.getMessage());
 
@@ -348,6 +351,7 @@ public class GlobalExceptionHandler {
         String email = extractEmailFromRequest(exchange);
         String operation = determineOperation(exchange);
 
+        logUnexpected(ex, exchange);
         log.warn("Firebase auth error at {} during {} for {}: {} - {}",
                 now, operation, sanitizeEmail(email), ex.getAuthErrorCode(), ex.getMessage());
 
@@ -366,6 +370,8 @@ public class GlobalExceptionHandler {
 
         String email = extractEmailFromRequest(exchange);
         String operation = determineOperation(exchange);
+
+        logUnexpected(ex, exchange);
 
         return (operation.equals("authentication")
                 ? authenticationErrorHandler.handleAuthenticationError(ex, email)
@@ -422,6 +428,8 @@ public class GlobalExceptionHandler {
         String email = extractEmailFromRequest(exchange);
         String operation = determineOperation(exchange);
 
+        logUnexpected(ex, exchange);
+
         return (operation.equals("authentication")
                 ? authenticationErrorHandler.handleAuthenticationError(ex, email)
                 : registrationErrorHandler.handleRegistrationError(ex, email))
@@ -443,6 +451,7 @@ public class GlobalExceptionHandler {
         String email = extractEmailFromRequest(exchange);
         String operation = determineOperation(exchange);
 
+        logUnexpected(ex, exchange);
         log.warn("Request timeout at {} during {} for {}: {}",
                 now, operation, sanitizeEmail(email), ex.getMessage());
 
@@ -466,7 +475,7 @@ public class GlobalExceptionHandler {
         Instant now = clock.instant();
         String email = extractEmailFromRequest(exchange);
         String operation = determineOperation(exchange);
-
+        logUnexpected(ex, exchange);
         log.error("Network error at {} during {} for {}: {}",
                 now, operation, sanitizeEmail(email), ex.getMessage());
 
@@ -528,12 +537,21 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(Exception.class)
     public Mono<ResponseEntity<Map<String, Object>>> handleGenericException(
             Exception ex, ServerWebExchange exchange) {
-        log.error("Unhandled exception", ex);
 
         Instant now = clock.instant();
         String email = extractEmailFromRequest(exchange);
         String operation = determineOperation(exchange);
 
+        if (operation.equals("unknown")) {
+            Map<String, Object> body = new HashMap<>();
+            body.put("success", false);
+            body.put("status", HttpStatus.INTERNAL_SERVER_ERROR.value());
+            body.put("errorCode", "UNEXPECTED_ERROR");
+            body.put("message", "We couldn't complete that request. Please try again later or contact support.");
+            body.put("timestamp", now.toString());
+            body.put("timestampMillis", now.toEpochMilli());
+            return Mono.just(ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(body));
+        }
         log.error("Unexpected exception at {} during {} for {}: {}",
                 now, operation, sanitizeEmail(email), ex.getMessage(), ex);
 
@@ -602,6 +620,12 @@ public class GlobalExceptionHandler {
     /* =========================
        Helper Methods
        ========================= */
+    private void logUnexpected(Exception ex, ServerWebExchange exchange) {
+        log.error("Request failed: {} {} -> {}",
+                exchange.getRequest().getMethod(),
+                exchange.getRequest().getPath().value(),
+                ex.getClass().getName(), ex);
+    }
 
     /**
      * Build standardized error response entity
