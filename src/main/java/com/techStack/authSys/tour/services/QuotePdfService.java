@@ -10,12 +10,15 @@ import com.techStack.authSys.tour.dto.pdf.QuotePdfData;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.core.io.Resource;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StreamUtils;
 import org.thymeleaf.TemplateEngine;
 import org.thymeleaf.context.Context;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.util.Base64;
 
 @Slf4j
@@ -25,7 +28,7 @@ public class QuotePdfService {
     private final TemplateEngine templateEngine;
 
     @Value("classpath:static/images/kivana-logo.png")
-    private ClassPathResource logoResource;
+    private Resource logoResource;
 
     // Kivana Trails & Safaris payment details — update if these ever change
     private static final String MPESA_PAYBILL = "522522";
@@ -85,9 +88,19 @@ public class QuotePdfService {
         }
     }
 
-    private String loadLogoAsBase64() throws Exception {
-        byte[] bytes = StreamUtils.copyToByteArray(logoResource.getInputStream());
-        return Base64.getEncoder().encodeToString(bytes);
+    private String loadLogoAsBase64() {
+        try {
+            if (logoResource == null || !logoResource.exists()) {
+                log.warn("Quote PDF logo not found on classpath; using text fallback");
+                return null;
+            }
+            try (InputStream in = logoResource.getInputStream()) {
+                return Base64.getEncoder().encodeToString(StreamUtils.copyToByteArray(in));
+            }
+        } catch (IOException e) {
+            log.warn("Could not read quote PDF logo: {}", e.getMessage());
+            return null;
+        }
     }
 
     private String generateQrCode(String content) throws WriterException, java.io.IOException {
