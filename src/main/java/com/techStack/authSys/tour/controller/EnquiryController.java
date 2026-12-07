@@ -12,6 +12,7 @@ import com.techStack.authSys.tour.services.TourEnquiryService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.AssertTrue;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpHeaders;
@@ -30,6 +31,7 @@ import java.util.UUID;
  * Enquiry endpoints used by customers (and the staff list-by-tour view).
  * Admin-only enquiry management stays in AdminEnquiryController under /api/admin/enquiries.
  */
+@Slf4j
 @RestController
 @RequestMapping("/api")
 @RequiredArgsConstructor
@@ -81,7 +83,8 @@ public class EnquiryController {
     }
 
     public record AcceptQuoteRequest(
-            @AssertTrue(message = "You must accept the payment terms to continue") boolean termsAccepted) {}
+            @AssertTrue(message = "You must accept the payment terms to continue") boolean termsAccepted) {
+    }
 
     @PostMapping("/me/enquiries/{enquiryId}/quotes/{quoteId}/accept")
     public Mono<QuoteResponse> acceptQuote(
@@ -109,7 +112,9 @@ public class EnquiryController {
     public Mono<ResponseEntity<byte[]>> downloadMyQuotePdf(
             @PathVariable UUID enquiryId, @PathVariable UUID quoteId,
             @AuthenticationPrincipal CustomUserDetails user) {
+        log.info("PDF download hit: enquiry={}, quote={}", enquiryId, quoteId);
         return quoteService.generateQuotePdf(enquiryId, quoteId, user.getUserId(), false)
+                .doOnError(e -> log.error("PDF download failed for quote {}", quoteId, e))
                 .map(bytes -> ResponseEntity.ok()
                         .contentType(MediaType.APPLICATION_PDF)
                         .header(HttpHeaders.CONTENT_DISPOSITION, "inline; filename=\"quote-" + quoteId + ".pdf\"")

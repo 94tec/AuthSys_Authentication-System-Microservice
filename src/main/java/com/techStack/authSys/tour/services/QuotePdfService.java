@@ -61,7 +61,7 @@ public class QuotePdfService {
             ctx.setVariable("bankAccountName", BANK_ACCOUNT_NAME);
             ctx.setVariable("bankBranch", BANK_BRANCH);
             ctx.setVariable("bankSwift", BANK_SWIFT);
-            
+
             String html = templateEngine.process("pdf/quotation/safari-quotation", ctx);
 
             ByteArrayOutputStream os = new ByteArrayOutputStream();
