@@ -379,6 +379,20 @@ public class GlobalExceptionHandler {
                 .map(this::buildErrorResponseEntity);
     }
 
+    @ExceptionHandler(org.springframework.web.server.ResponseStatusException.class)
+    public Mono<ResponseEntity<Map<String, Object>>> handleResponseStatus(
+            org.springframework.web.server.ResponseStatusException ex) {
+        Instant now = clock.instant();
+        Map<String, Object> body = new HashMap<>();
+        body.put("success", false);
+        body.put("status", ex.getStatusCode().value());
+        body.put("errorCode", "REQUEST_ERROR");
+        body.put("message", ex.getReason() != null ? ex.getReason() : "Request could not be processed");
+        body.put("timestamp", now.toString());
+        body.put("timestampMillis", now.toEpochMilli());
+        return Mono.just(ResponseEntity.status(ex.getStatusCode()).body(body));
+    }
+
     /* =========================
        Validation Exceptions
        ========================= */
@@ -542,6 +556,11 @@ public class GlobalExceptionHandler {
         String email = extractEmailFromRequest(exchange);
         String operation = determineOperation(exchange);
 
+        log.error("Unexpected exception at {} {} (operation={}, email={})",
+                exchange.getRequest().getMethod(),
+                exchange.getRequest().getPath().value(),
+                operation, sanitizeEmail(email), ex);
+
         if (operation.equals("unknown")) {
             Map<String, Object> body = new HashMap<>();
             body.put("success", false);
@@ -552,8 +571,6 @@ public class GlobalExceptionHandler {
             body.put("timestampMillis", now.toEpochMilli());
             return Mono.just(ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(body));
         }
-        log.error("Unexpected exception at {} during {} for {}: {}",
-                now, operation, sanitizeEmail(email), ex.getMessage(), ex);
 
         return (operation.equals("authentication")
                 ? authenticationErrorHandler.handleAuthenticationError(ex, email)
