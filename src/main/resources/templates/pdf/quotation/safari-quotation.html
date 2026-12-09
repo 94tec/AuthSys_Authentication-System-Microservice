@@ -1,6 +1,5 @@
 <!DOCTYPE html>
-<html xmlns:th="http://www.thymeleaf.org"
-      th:replace="~{pdf/layouts/quotation-layout :: layout(content=~{::#quotation-content})}">
+<html xmlns:th="http://www.thymeleaf.org" th:fragment="layout(content)">
 <head><meta charset="UTF-8"/><title th:text="${subject != null ? subject : 'Safari Quotation'}">Kivana Trails &amp; Safaris Quotation</title></head>
 <body>
 <div id="quotation-content">

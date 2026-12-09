@@ -10,6 +10,8 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.format.annotation.DateTimeFormat;
@@ -165,7 +167,9 @@ public class BookingController {
     @PreAuthorize("hasAnyRole('MANAGER', 'ADMIN', 'SUPER_ADMIN')")
     @Operation(summary = "Manually confirm a PENDING booking without recording a payment (e.g. pay-on-arrival)")
     public Mono<ResponseEntity<ApiResponse<BookingDTO>>> confirmBooking(
-            @PathVariable UUID bookingId) {
+            @PathVariable UUID bookingId,
+            @RequestParam @NotBlank @Size(max = 300) String reason,
+            @AuthenticationPrincipal CustomUserDetails admin) {
         return bookingService.confirmBooking(bookingId)
                 .map(dto -> ResponseEntity.ok(
                         new ApiResponse<>(true, "Booking confirmed", dto)));

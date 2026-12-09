@@ -6,10 +6,14 @@ import com.google.zxing.client.j2se.MatrixToImageWriter;
 import com.google.zxing.common.BitMatrix;
 import com.google.zxing.qrcode.QRCodeWriter;
 import com.openhtmltopdf.pdfboxout.PdfRendererBuilder;
+import com.techStack.authSys.payment.config.CompanyPaymentDetails;
+import com.techStack.authSys.payment.config.CompanyProfile;
 import com.techStack.authSys.tour.dto.pdf.QuotePdfData;
 import lombok.extern.slf4j.Slf4j;
+import org.jsoup.Jsoup;
+import org.jsoup.helper.W3CDom;
+import org.jsoup.nodes.Document;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.core.io.ClassPathResource;
 import org.springframework.core.io.Resource;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StreamUtils;
@@ -26,58 +30,54 @@ import java.util.Base64;
 public class QuotePdfService {
 
     private final TemplateEngine templateEngine;
+    private final CompanyPaymentDetails payment;
+    private final CompanyProfile profile;
 
     @Value("classpath:static/images/kivana-logo.png")
     private Resource logoResource;
 
-    // Kivana Trails & Safaris payment details — update if these ever change
-    private static final String MPESA_PAYBILL = "522522";
-    private static final String MPESA_ACCOUNT = "2037863";
-    private static final String BANK_NAME = "KCB Bank Kenya";
-    private static final String BANK_ACCOUNT_NUMBER = "1091234323";
-    private static final String BANK_ACCOUNT_NAME = "Kivana Trails & Safaris";
-    private static final String BANK_BRANCH = "Mtwapa";
-    private static final String BANK_SWIFT = "KCBLKENX"; // ⚠️ placeholder — confirm real SWIFT/BIC with KCB
-
-    public QuotePdfService(TemplateEngine templateEngine) {
+    public QuotePdfService(TemplateEngine templateEngine,
+                           CompanyPaymentDetails payment,
+                           CompanyProfile profile) {
         this.templateEngine = templateEngine;
+        this.payment = payment;
+        this.profile = profile;
     }
 
     /**
-     * Renders a branded, production-ready quote document as PDF bytes.
-     * Pure function: takes only primitives, touches no lazy entities,
-     * safe to call outside any transaction.
+     * Renders a branded quote document as PDF bytes.
+     * Takes only plain data, touches no lazy entities, safe outside a transaction.
      */
     public byte[] generate(QuotePdfData data) {
         try {
-            String logoBase64 = loadLogoAsBase64();
-            String qrCodeBase64 = generateQrCode(data.verificationUrl());
-
             Context ctx = new Context();
             ctx.setVariable("q", data);
-            ctx.setVariable("logoBase64", logoBase64);
-            ctx.setVariable("qrCodeBase64", qrCodeBase64);
-            ctx.setVariable("mpesaPaybill", MPESA_PAYBILL);
-            ctx.setVariable("mpesaAccount", MPESA_ACCOUNT);
-            ctx.setVariable("bankName", BANK_NAME);
-            ctx.setVariable("bankAccountNumber", BANK_ACCOUNT_NUMBER);
-            ctx.setVariable("bankAccountName", BANK_ACCOUNT_NAME);
-            ctx.setVariable("bankBranch", BANK_BRANCH);
-            ctx.setVariable("bankSwift", BANK_SWIFT);
+            ctx.setVariable("logoBase64", loadLogoAsBase64());
+            ctx.setVariable("qrCodeBase64", generateQrCode(data.verificationUrl()));
+
+            // Payment details: server config only, never hardcoded.
+            ctx.setVariable("mpesaPaybill", payment.mpesaPaybill());
+            ctx.setVariable("mpesaAccount", payment.mpesaAccount());
+            ctx.setVariable("bankName", payment.bankName());
+            ctx.setVariable("bankAccountNumber", payment.bankAccountNumber());
+            ctx.setVariable("bankAccountName", payment.bankAccountName());
+            ctx.setVariable("bankBranch", payment.bankBranch());
+            ctx.setVariable("bankSwift", payment.bankSwift());
+
+            // Company header (the layout reads these three).
+            ctx.setVariable("companyAddress", profile.address());
+            ctx.setVariable("companyPhone", profile.phone());
+            ctx.setVariable("kraPin", profile.kraPin());
 
             String html = templateEngine.process("pdf/quotation/safari-quotation", ctx);
+
+            Document jsoupDoc = Jsoup.parse(html);
+            jsoupDoc.outputSettings().syntax(Document.OutputSettings.Syntax.xml);
 
             ByteArrayOutputStream os = new ByteArrayOutputStream();
             PdfRendererBuilder builder = new PdfRendererBuilder();
             builder.useFastMode();
-            //builder.withHtmlContent(html, null);
-            org.jsoup.nodes.Document jsoupDoc = org.jsoup.Jsoup.parse(html);
-            jsoupDoc.outputSettings().syntax(org.jsoup.nodes.Document.OutputSettings.Syntax.xml);
-            builder.withW3cDocument(
-                    com.openhtmltopdf.util.XRLog.class != null
-                            ? new org.jsoup.helper.W3CDom().fromJsoup(jsoupDoc)
-                            : null,
-                    null);
+            builder.withW3cDocument(new W3CDom().fromJsoup(jsoupDoc), null);
             builder.toStream(os);
             builder.run();
 
@@ -103,9 +103,8 @@ public class QuotePdfService {
         }
     }
 
-    private String generateQrCode(String content) throws WriterException, java.io.IOException {
-        QRCodeWriter writer = new QRCodeWriter();
-        BitMatrix matrix = writer.encode(content, BarcodeFormat.QR_CODE, 200, 200);
+    private String generateQrCode(String content) throws WriterException, IOException {
+        BitMatrix matrix = new QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, 200, 200);
         ByteArrayOutputStream os = new ByteArrayOutputStream();
         MatrixToImageWriter.writeToStream(matrix, "PNG", os);
         return Base64.getEncoder().encodeToString(os.toByteArray());

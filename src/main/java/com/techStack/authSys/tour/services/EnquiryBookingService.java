@@ -9,11 +9,13 @@ import com.techStack.authSys.booking.models.PaymentStatus;
 import com.techStack.authSys.booking.repository.BookingRepository;
 import com.techStack.authSys.booking.service.BookingService;
 import com.techStack.authSys.common.exception.CustomException;
+import com.techStack.authSys.payment.models.PaymentSubmission;
+import com.techStack.authSys.payment.models.PaymentSubmissionStatus;
 import com.techStack.authSys.tour.dto.request.CreateBookingFromPaymentRequest;
 import com.techStack.authSys.tour.dto.response.BookingCreatedResponse;
 import com.techStack.authSys.tour.models.*;
 import com.techStack.authSys.tour.notification.EnquiryNotificationService;
-import com.techStack.authSys.tour.repository.PaymentSubmissionRepository;
+import com.techStack.authSys.payment.repository.PaymentSubmissionRepository;
 import com.techStack.authSys.tour.repository.TourEnquiryRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -25,7 +27,6 @@ import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
 import java.math.BigDecimal;
-import java.time.Instant;
 import java.util.UUID;
 
 @Slf4j

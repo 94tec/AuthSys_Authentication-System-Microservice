@@ -16,7 +16,7 @@ import java.util.UUID;
  */
 @Component
 @RequiredArgsConstructor
-class EnquiryOwnershipGuard {
+public class EnquiryOwnershipGuard {
 
     private final TourEnquiryRepository enquiryRepository;
 
@@ -26,7 +26,7 @@ class EnquiryOwnershipGuard {
                         HttpStatus.NOT_FOUND, "Enquiry not found: " + id));
     }
 
-    TourEnquiry mustFindOwnedBy(UUID id, String userId) {
+    public TourEnquiry mustFindOwnedBy(UUID id, String userId) {
         TourEnquiry e = mustFind(id);
         if (!e.getUserId().equals(userId)) {
             throw new ResourceNotFoundException(HttpStatus.NOT_FOUND, "Enquiry not found: " + id);

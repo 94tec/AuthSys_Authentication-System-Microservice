@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{emails/layouts/base-template :: body(content=~{::#content})}">
+<head>
+    <meta charset="UTF-8"/>
+    <title th:text="${subject}">Subject</title>
+</head>
+<body>
+<div id="content">
+    <h1 style="margin:0 0 16px; font-size:22px; color:#0B1F1A; font-weight:600;">Thank you, <span th:text="${fullName}">Aisha</span>. Here is what happens next.</h1>
+    <p style="margin:0 0 12px; font-size:15px; color:#3A382F; line-height:1.6;">You accepted the quote for <strong th:text="${tourName}">3-Day Maasai Mara Safari</strong>
+        (<span th:text="${currency + ' ' + #numbers.formatDecimal(totalPrice, 1, 'COMMA', 2, 'POINT')}">KES 150,000.00</span>).
+        <span th:if="${quoteNumber != null}">Your quote reference is <strong th:text="${quoteNumber}">DMC-Q-2026-01001</strong>.</span></p>
+    <div style="background-color:#F7F5EF; border:1px solid #E5E1D8; border-radius:10px; padding:16px 20px; margin-bottom:24px;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+            <tr th:replace="~{emails/components/step-row :: step('1', 'Pay the amount due under your payment terms, using the bank transfer or M-Pesa paybill details on your quotation. Quote your reference.')}"></tr>
+            <tr th:replace="~{emails/components/step-row :: step('2', 'Submit your payment in your account: enter the transaction code and the amount, so we can find it.')}"></tr>
+            <tr th:replace="~{emails/components/step-row :: step('3', 'We verify your payment against our records, then confirm your booking and send your itinerary.')}"></tr>
+        </table>
+    </div>
+    <div th:replace="~{emails/components/cta-button :: cta(${paymentUrl}, 'Go to payment')}"></div>
+    <div th:replace="~{emails/components/payment-safety :: notice}"></div>
+    <p style="margin:0; font-size:15px; color:#0B1F1A; font-weight:600;">Karibu Kivana Trails &amp; Safaris.</p>
+
+</div>
+</body>
+</html>

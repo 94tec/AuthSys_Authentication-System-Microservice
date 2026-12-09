@@ -9,11 +9,11 @@ import java.util.UUID;
 
 @Service
 @RequiredArgsConstructor
-class EnquiryActivityService {
+public class EnquiryActivityService {
 
     private final EnquiryEventRepository eventRepository;
 
-    void log(TourEnquiry enquiry, ActorType actorType, String actorId, ActivityAction eventType,
+    public void log(TourEnquiry enquiry, ActorType actorType, String actorId, ActivityAction eventType,
              TourEnquiryStatus from, TourEnquiryStatus to, String details) {
         eventRepository.save(EnquiryEvent.builder()
                 .enquiry(enquiry)

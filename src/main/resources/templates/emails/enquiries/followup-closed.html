@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{emails/layouts/base-template :: body(content=~{::#content})}">
+<head>
+    <meta charset="UTF-8"/>
+    <title th:text="${subject}">Subject</title>
+</head>
+<body>
+<div id="content">
+    <h1 style="margin:0 0 16px; font-size:22px; color:#0B1F1A; font-weight:600;">About your enquiry, <span th:text="${fullName}">Aisha</span></h1>
+    <p style="margin:0 0 12px; font-size:15px; color:#3A382F; line-height:1.6;">We have closed your enquiry for <strong th:text="${tourName}">Tour</strong> for now.</p>
+    <p style="margin:0 0 12px; font-size:15px; color:#3A382F; line-height:1.6;">Whenever you are ready to travel, you are welcome to send a new request and we will gladly plan your safari. Simply reply to this email if you have any questions.</p>
+    <p style="margin:0; font-size:15px; color:#0B1F1A; font-weight:600;">Karibu Kivana Trails &amp; Safaris.</p>
+
+</div>
+</body>
+</html>

@@ -46,6 +46,17 @@ CREATE INDEX idx_payment_submission_quote   ON payment_submissions (quote_id);
 CREATE INDEX idx_payment_submission_status  ON payment_submissions (status);
 CREATE INDEX idx_payment_submission_booking ON payment_submissions (related_booking_id) WHERE related_booking_id IS NOT NULL;
 
+-- one pending claim per quote
 CREATE UNIQUE INDEX uq_payment_submission_pending_per_quote
     ON payment_submissions (quote_id)
     WHERE status = 'PENDING_VERIFICATION';
+
+-- one active claim per transaction code per channel
+CREATE UNIQUE INDEX uq_payment_sub_active_ref
+   ON payment_submissions (channel, upper(reference_code))
+   WHERE status <> 'REJECTED';
+
+
+ALTER TABLE payment_submissions
+   ADD COLUMN verified_amount numeric(12,2),
+   ADD COLUMN verification_note varchar(500);

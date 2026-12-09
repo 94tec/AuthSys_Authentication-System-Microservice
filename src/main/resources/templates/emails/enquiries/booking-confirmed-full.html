@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{emails/layouts/base-template :: body(content=~{::#content})}">
+<head>
+    <meta charset="UTF-8"/>
+    <title th:text="${subject}">Subject</title>
+</head>
+<body>
+<div id="content">
+    <h1 style="margin:0 0 16px; font-size:22px; color:#0B1F1A; font-weight:600;">You are booked, <span th:text="${fullName}">Aisha</span>.</h1>
+    <p style="margin:0 0 12px; font-size:15px; color:#3A382F; line-height:1.6;">Your booking for <strong th:text="${tourName}">Tour</strong> is confirmed. Keep your booking reference handy.</p>
+    <div style="background-color:#F7F5EF; border:1px solid #E5E1D8; border-radius:10px; padding:16px 20px; margin-bottom:24px;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+            <tr th:replace="~{emails/components/fact-row :: row('Booking reference', ${bookingReference})}"></tr>
+            <tr th:replace="~{emails/components/fact-row :: row('Travel dates', ${travelStartDate + ' to ' + travelEndDate})}"></tr>
+            <tr th:replace="~{emails/components/fact-row :: row('Pick-up location', ${pickupLocation})}"></tr>
+            <tr th:replace="~{emails/components/fact-row :: row('Pick-up time', ${pickupTime})}"></tr>
+            <tr th:replace="~{emails/components/fact-row :: row('Total', ${currency + ' ' + #numbers.formatDecimal(totalPrice, 1, 'COMMA', 2, 'POINT')})}"></tr>
+        </table>
+    </div>
+    <div th:if="${itinerary != null and !itinerary.isEmpty()}" style="margin-bottom:20px;">
+        <p style="margin:0 0 8px; font-size:13px; font-weight:700; text-transform:uppercase; letter-spacing:0.6px; color:#0B1F1A;">Your itinerary</p>
+        <p style="margin:0 0 6px; font-size:14px; color:#3A382F; line-height:1.5;" th:each="day, s : ${itinerary}" th:text="'Day ' + ${s.count} + ': ' + ${day}">Day 1: Itinerary</p>
+    </div>
+    <div th:if="${inclusions != null and !inclusions.isEmpty()}" style="margin-bottom:20px;">
+        <p style="margin:0 0 8px; font-size:13px; font-weight:700; text-transform:uppercase; letter-spacing:0.6px; color:#0B1F1A;">Included</p>
+        <p style="margin:0 0 6px; font-size:14px; color:#3A382F; line-height:1.5;" th:each="i : ${inclusions}" th:text="'+ ' + ${i}">Item</p>
+    </div>
+    <div th:if="${exclusions != null and !exclusions.isEmpty()}" style="margin-bottom:20px;">
+        <p style="margin:0 0 8px; font-size:13px; font-weight:700; text-transform:uppercase; letter-spacing:0.6px; color:#0B1F1A;">Not included</p>
+        <p style="margin:0 0 6px; font-size:14px; color:#3A382F; line-height:1.5;" th:each="x : ${exclusions}" th:text="'- ' + ${x}">Item</p>
+    </div>
+    <div th:if="${importantInformation != null and !importantInformation.isEmpty()}" style="margin-bottom:20px;">
+        <p style="margin:0 0 8px; font-size:13px; font-weight:700; text-transform:uppercase; letter-spacing:0.6px; color:#0B1F1A;">Important information</p>
+        <p style="margin:0 0 6px; font-size:14px; color:#3A382F; line-height:1.5;" th:each="n : ${importantInformation}" th:text="${n}">Item</p>
+    </div>
+    <div th:replace="~{emails/components/cta-button :: cta(${portalUrl}, 'View your trip')}"></div>
+    <p style="margin:0; font-size:15px; color:#0B1F1A; font-weight:600;">Karibu Kivana Trails &amp; Safaris.</p>
+
+</div>
+</body>
+</html>

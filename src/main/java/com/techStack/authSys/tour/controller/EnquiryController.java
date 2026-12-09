@@ -1,13 +1,14 @@
 package com.techStack.authSys.tour.controller;
 
 import com.techStack.authSys.auth.context.CustomUserDetails;
+import com.techStack.authSys.payment.dto.response.PaymentSubmissionResponse;
 import com.techStack.authSys.tour.dto.request.CreateEnquiryRequest;
-import com.techStack.authSys.tour.dto.request.SubmitPaymentRequest;
+import com.techStack.authSys.payment.dto.request.SubmitPaymentRequest;
 import com.techStack.authSys.tour.dto.response.*;
 import com.techStack.authSys.tour.models.TourEnquiryStatus;
 import com.techStack.authSys.tour.services.EnquiryLifecycleService;
 import com.techStack.authSys.tour.services.EnquiryQuoteService;
-import com.techStack.authSys.tour.services.PaymentSubmissionService;
+import com.techStack.authSys.payment.service.PaymentSubmissionService;
 import com.techStack.authSys.tour.services.TourEnquiryService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.AssertTrue;

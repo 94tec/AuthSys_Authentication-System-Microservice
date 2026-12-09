@@ -8,134 +8,67 @@ import org.springframework.stereotype.Component;
 
 import java.util.Set;
 
-@Component
+/**
+ * Central guard for quote status transitions.
+ *
+ * Every assertCan*() method must be called BEFORE the quote's status is
+ * mutated. Calling one after the change checks the new status against the
+ * old rules and always fails.
+ */
 @Slf4j
+@Component
 public class QuoteStatusTransitions {
 
-    /**
-     * Quote can only be sent when it is still a draft.
-     */
+    /** A quote can only be sent while it is still a draft. */
     public void assertCanSend(EnquiryQuote quote) {
-        assertStatus(
-                quote,
-                Set.of(QuoteStatus.DRAFT),
-                "send"
-        );
+        assertStatus(quote, Set.of(QuoteStatus.DRAFT), "send");
     }
 
-    /**
-     * Customer can only accept a quote that has been sent.
-     */
+    /** A customer can only accept a quote that has been sent. */
     public void assertCanAccept(EnquiryQuote quote) {
-        assertStatus(
-                quote,
-                Set.of(QuoteStatus.SENT),
-                "accept"
-        );
+        assertStatus(quote, Set.of(QuoteStatus.SENT), "accept");
     }
 
-    /**
-     * Customer can only reject a quote that has been sent.
-     */
+    /** A customer can only decline a quote that has been sent. */
     public void assertCanReject(EnquiryQuote quote) {
-        assertStatus(
-                quote,
-                Set.of(QuoteStatus.SENT),
-                "reject"
-        );
+        assertStatus(quote, Set.of(QuoteStatus.SENT), "reject");
     }
 
-    /**
-     * Staff can cancel drafts or previously sent quotes.
-     */
+    /** Staff can cancel a draft, or a sent quote that has not been accepted. */
     public void assertCanCancel(EnquiryQuote quote) {
-        assertStatus(
-                quote,
-                Set.of(
-                        QuoteStatus.DRAFT,
-                        QuoteStatus.SENT
-                ),
-                "cancel"
-        );
+        assertStatus(quote, Set.of(QuoteStatus.DRAFT, QuoteStatus.SENT), "cancel");
     }
 
-    /**
-     * System can expire quotes that have been sent
-     * but not yet accepted.
-     */
+    /** Alias of assertCanCancel, kept so callers of either name compile. */
+    public void assertCanWithdraw(EnquiryQuote quote) {
+        assertCanCancel(quote);
+    }
+
+    /** The nightly sweep can expire quotes that were sent but never answered. */
     public void assertCanExpire(EnquiryQuote quote) {
-        assertStatus(
-                quote,
-                Set.of(QuoteStatus.SENT),
-                "expire"
-        );
+        assertStatus(quote, Set.of(QuoteStatus.SENT), "expire");
     }
 
-    /**
-     * Generic transition validator.
-     */
-    private void assertStatus(
-            EnquiryQuote quote,
-            Set<QuoteStatus> allowedStatuses,
-            String action
-    ) {
-
+    private void assertStatus(EnquiryQuote quote, Set<QuoteStatus> allowed, String action) {
         if (quote == null) {
-            log.warn(
-                    "Attempted to {} a null quote. Allowed statuses={}",
-                    action,
-                    allowedStatuses
-            );
-
-            throw new QuoteStatusException(
-                    null,
-                    null,
-                    allowedStatuses,
-                    action
-            );
+            log.warn("Attempted to {} a null quote. Allowed={}", action, allowed);
+            throw new QuoteStatusException(null, null, allowed, action);
         }
 
-        QuoteStatus currentStatus = quote.getStatus();
+        QuoteStatus current = quote.getStatus();
 
-        if (currentStatus == null) {
-            log.warn(
-                    "Quote {} has null status. Action={}, Allowed={}",
-                    quote.getId(),
-                    action,
-                    allowedStatuses
-            );
-
-            throw new QuoteStatusException(
-                    quote.getId(),
-                    null,
-                    allowedStatuses,
-                    action
-            );
+        if (current == null) {
+            log.warn("Quote {} has null status. Action={}, Allowed={}", quote.getId(), action, allowed);
+            throw new QuoteStatusException(quote.getId(), null, allowed, action);
         }
 
-        if (!allowedStatuses.contains(currentStatus)) {
-            log.warn(
-                    "Invalid quote transition. Quote={}, Action={}, CurrentStatus={}, AllowedStatuses={}",
-                    quote.getId(),
-                    action,
-                    currentStatus,
-                    allowedStatuses
-            );
-
-            throw new QuoteStatusException(
-                    quote.getId(),
-                    currentStatus,
-                    allowedStatuses,
-                    action
-            );
+        if (!allowed.contains(current)) {
+            log.warn("Invalid quote transition. Quote={}, Action={}, Current={}, Allowed={}",
+                    quote.getId(), action, current, allowed);
+            throw new QuoteStatusException(quote.getId(), current, allowed, action);
         }
 
-        log.debug(
-                "Quote transition validated. Quote={}, Action={}, Status={}",
-                quote.getId(),
-                action,
-                currentStatus
-        );
+        log.debug("Quote transition validated. Quote={}, Action={}, Status={}",
+                quote.getId(), action, current);
     }
 }
-

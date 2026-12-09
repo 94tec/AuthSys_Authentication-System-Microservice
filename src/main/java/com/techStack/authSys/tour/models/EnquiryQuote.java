@@ -27,6 +27,21 @@ public class EnquiryQuote extends BaseEntity {
     @JoinColumn(name = "enquiry_id", nullable = false)
     private TourEnquiry enquiry;
 
+    /**
+     * Human-readable reference customers quote when paying (e.g. DMC-Q-2026-01001).
+     * Generated from quote_number_seq at creation; the UUID id stays the real key.
+     */
+    @Column(name = "quote_number", nullable = false, unique = true, updatable = false, length = 24)
+    private String quoteNumber;
+
+    /** Admin who drafted the quote. Stored explicitly: @CreatedBy is unreliable on boundedElastic threads. */
+    @Column(name = "created_by_admin_id", updatable = false, length = 128)
+    private String createdByAdminId;
+
+    /** Admin who sent it to the customer. */
+    @Column(name = "sent_by_admin_id", length = 128)
+    private String sentByAdminId;
+
     @Column(name = "adult_count", nullable = false)
     @Builder.Default
     private Integer adultCount = 0;

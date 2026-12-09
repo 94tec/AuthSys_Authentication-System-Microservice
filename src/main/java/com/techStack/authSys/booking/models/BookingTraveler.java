@@ -1,5 +1,6 @@
 package com.techStack.authSys.booking.models;
 
+import com.techStack.authSys.common.crypto.EncryptedStringConverter;
 import com.techStack.authSys.common.models.BaseEntity;
 import jakarta.persistence.*;
 import jakarta.validation.constraints.NotBlank;
@@ -41,8 +42,14 @@ public class BookingTraveler extends BaseEntity {
     @Column(name = "date_of_birth")
     private LocalDate dateOfBirth;
 
+    /**
+     * Encrypted at rest (AES-256-GCM). The 50-char limit applies to the plaintext;
+     * the column is wider (255) to hold the ciphertext. Never include this field in
+     * DTOs, logs or toString().
+     */
+    @Convert(converter = EncryptedStringConverter.class)
     @Size(max = 50)
-    @Column(name = "passport_number", length = 50)
+    @Column(name = "passport_number", length = 255)
     private String passportNumber;
 
     @Size(max = 100)
@@ -54,7 +61,7 @@ public class BookingTraveler extends BaseEntity {
     private String dietaryNotes;
 
     /**
-     * Marks the traveler who made the booking —
+     * Marks the traveler who made the booking,
      * typically the authenticated customer themselves.
      * Always exactly one lead per booking (enforced by BookingService).
      */

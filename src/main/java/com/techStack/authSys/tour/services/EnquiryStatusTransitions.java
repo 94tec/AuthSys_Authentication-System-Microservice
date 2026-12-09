@@ -9,13 +9,18 @@ import java.util.Set;
 
 import static com.techStack.authSys.tour.models.TourEnquiryStatus.*;
 
+/**
+ * ACCEPTED (customer accepted a quote) and CONVERTED (booking created from verified payment)
+ * are system-driven. The admin status endpoint must never set them directly.
+ */
 @Component
 public class EnquiryStatusTransitions {
 
     private static final Map<TourEnquiryStatus, Set<TourEnquiryStatus>> ALLOWED = Map.of(
-            NEW,       Set.of(CONTACTED, LOST),
+            NEW,       Set.of(CONTACTED, QUOTED, LOST),
             CONTACTED, Set.of(QUOTED, LOST),
-            QUOTED,    Set.of(CONVERTED, LOST),
+            QUOTED,    Set.of(ACCEPTED, LOST),
+            ACCEPTED,  Set.of(CONVERTED, LOST),
             CONVERTED, Set.of(COMPLETED),
             COMPLETED, Set.of(ARCHIVED),
             LOST,      Set.of(ARCHIVED),

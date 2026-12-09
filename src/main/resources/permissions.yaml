@@ -148,6 +148,12 @@ authorization:
           description: View own payments
         - action: view_all
           description: View all payments
+        - action: submit_proof
+          description: submit payment proof
+        - action: verify
+          description: verify payment
+        - action: reject
+          description: reject payment
 
     review:
       category: CUSTOMER
@@ -240,6 +246,7 @@ authorization:
       - "supplier:view"
       - "payment:view_all"
       - "payment:refund"
+      - "payment:reject"
       - "report:*"
       - "review:moderate"
       - "system:audit_log"
@@ -269,14 +276,14 @@ authorization:
       - "traveler:manage_travelers"
       - "booking:create"
       - "booking:view_own"
-      - "booking:update"
+      - "booking:update_own"
       - "booking:cancel_own"
       - "tour:view"
       - "enquiry:create"
       - "enquiry:view_own"
       - "destination:view"
       - "itinerary:view"
-      - "payment:process"
+      - "payment:submit_proof"
       - "payment:view_own"
       - "review:create"
       - "review:view"

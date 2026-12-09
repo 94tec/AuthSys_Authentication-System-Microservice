@@ -1,7 +1,8 @@
-package com.techStack.authSys.tour.models;
+package com.techStack.authSys.payment.models;
 
 
 import com.techStack.authSys.common.models.BaseEntity;
+import com.techStack.authSys.tour.models.EnquiryQuote;
 import jakarta.persistence.*;
 import lombok.*;
 
@@ -60,4 +61,10 @@ public class PaymentSubmission extends BaseEntity {
 
     @Column(name = "related_booking_reference", length = 20)
     private String relatedBookingReference;
+
+    @Column(name = "verified_amount", precision = 12, scale = 2)
+    private BigDecimal verifiedAmount;
+
+    @Column(name = "verification_note", length = 500)
+    private String verificationNote;
 }

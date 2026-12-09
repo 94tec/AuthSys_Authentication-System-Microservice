@@ -1,4 +1,4 @@
-package com.techStack.authSys.tour.dto.request;
+package com.techStack.authSys.payment.dto.request;
 
 import jakarta.validation.constraints.NotBlank;
 

@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{emails/layouts/base-template :: body(content=~{::#content})}">
+<head>
+    <meta charset="UTF-8"/>
+    <title th:text="${subject}">Subject</title>
+</head>
+<body>
+<div id="content">
+    <h1 style="margin:0 0 16px; font-size:22px; color:#0B1F1A; font-weight:600;">Payment claim to verify</h1>
+    <p style="margin:0 0 12px; font-size:15px; color:#3A382F; line-height:1.6;"><strong th:text="${customerName}">Aisha</strong> submitted a payment for <strong th:text="${tourName}">Tour</strong>.</p>
+    <div style="background-color:#F7F5EF; border:1px solid #E5E1D8; border-radius:10px; padding:16px 20px; margin-bottom:24px;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+            <tr th:replace="~{emails/components/fact-row :: row('Type', ${isBalancePayment ? 'Balance payment' : 'Initial payment'})}"></tr>
+            <tr th:replace="~{emails/components/fact-row :: row('Channel', ${channel})}"></tr>
+            <tr th:replace="~{emails/components/fact-row :: row('Reference code', ${referenceCode})}"></tr>
+            <tr th:replace="~{emails/components/fact-row :: row('Amount claimed', ${currency + ' ' + #numbers.formatDecimal(amountPaid, 1, 'COMMA', 2, 'POINT')})}"></tr>
+        </table>
+    </div>
+    <p style="margin:0 0 12px; font-size:15px; color:#3A382F; line-height:1.6;"><strong>Before you verify:</strong> check the transaction code, amount and payer name against the real bank or M-Pesa statement. Do not rely on screenshots or forwarded messages.</p>
+    <div th:replace="~{emails/components/cta-button :: cta(${adminUrl}, 'Open verification queue')}"></div>
+
+</div>
+</body>
+</html>

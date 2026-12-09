@@ -3,7 +3,11 @@ package com.techStack.authSys.booking.repository;
 import com.techStack.authSys.booking.models.Booking;
 import com.techStack.authSys.booking.models.BookingStatus;
 import com.techStack.authSys.booking.models.PaymentStatus;
+import com.techStack.authSys.payment.models.PaymentSubmission;
+import com.techStack.authSys.tour.models.TourEnquiry;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -137,6 +141,17 @@ public interface BookingRepository extends JpaRepository<Booking, UUID> {
         java.math.BigDecimal getTotalRevenue();
         long getCompletedCount();
     }
+
+    // TourEnquiryRepository
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select e from TourEnquiry e where e.id = :id and e.deleted = false")
+    Optional<TourEnquiry> findByIdForUpdate(@Param("id") UUID id);
+
+    // PaymentSubmissionRepository
+    @Query("select s from PaymentSubmission s where s.quote.id = :quoteId " +
+            "and s.status = com.techStack.authSys.tour.models.PaymentSubmissionStatus.VERIFIED " +
+            "and s.relatedBookingId is null")
+    List<PaymentSubmission> findVerifiedUnlinkedByQuoteId(@Param("quoteId") UUID quoteId);
 
     @Query("""
     select sum(b.totalPrice) as totalRevenue, count(b) as completedCount

@@ -1,4 +1,4 @@
-package com.techStack.authSys.tour.models;
+package com.techStack.authSys.payment.models;
 
 public enum PaymentSubmissionStatus {
     PENDING_VERIFICATION,
