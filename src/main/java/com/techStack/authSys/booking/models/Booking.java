@@ -278,18 +278,26 @@ public class Booking extends BaseEntity {
         if (amount == null || amount.signum() <= 0) {
             throw new IllegalArgumentException("Payment amount must be positive");
         }
-        if (this.status == BookingStatus.CANCELLED || this.status == BookingStatus.NO_SHOW) {
-            throw new IllegalStateException(
-                    "Cannot record payment on a " + this.status.name() + " booking");
+        if (status == BookingStatus.CANCELLED || status == BookingStatus.NO_SHOW
+                || status == BookingStatus.COMPLETED || paymentStatus == PaymentStatus.REFUNDED) {
+            throw new IllegalStateException("Payments cannot be applied to a " + status.name().toLowerCase() + " booking");
         }
-        this.amountPaid = this.amountPaid.add(amount);
-        this.balanceAmount = this.totalPrice.subtract(this.amountPaid).max(BigDecimal.ZERO);
-        this.paymentStatus = this.amountPaid.compareTo(this.totalPrice) >= 0
-                ? PaymentStatus.PAID
-                : PaymentStatus.PARTIALLY_PAID;
+        if (balanceAmount.signum() <= 0) {
+            throw new IllegalStateException("This booking is already fully paid");
+        }
+        if (amount.compareTo(balanceAmount) > 0) {
+            throw new IllegalArgumentException(
+                    "Payment exceeds the outstanding balance of " + currency + " " + balanceAmount.toPlainString());
+        }
+
+        this.amountPaid = amountPaid.add(amount);
+        this.balanceAmount = totalPrice.subtract(amountPaid).max(BigDecimal.ZERO);
+        this.paymentStatus = balanceAmount.signum() == 0 ? PaymentStatus.PAID : PaymentStatus.PARTIALLY_PAID;
         this.paymentReference = paymentReference;
         this.paidAt = Instant.now();
-        if (this.status == BookingStatus.PENDING_PAYMENT) {
+
+        BigDecimal required = depositAmount != null && depositAmount.signum() > 0 ? depositAmount : totalPrice;
+        if (status == BookingStatus.PENDING_PAYMENT && amountPaid.compareTo(required) >= 0) {
             this.status = BookingStatus.CONFIRMED;
         }
     }

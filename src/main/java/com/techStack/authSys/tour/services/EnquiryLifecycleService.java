@@ -201,7 +201,7 @@ public class EnquiryLifecycleService {
         // Fire-and-forget, matches existing pattern; notification service swallows errors.
         Mono<Void> notify = switch (e.getStatus()) {
             case QUOTED -> Mono.empty(); // handled at quote-send time, not here
-            case CONVERTED -> notificationService.sendBookingConfirmed(e, tourName);
+            case CONVERTED -> Mono.empty();
             case LOST -> notificationService.sendFollowUpClosed(e, tourName);
             default -> Mono.empty();
         };

@@ -17,7 +17,6 @@
 --
 -- If either returns rows, reject or fix the extra claims first.
 
-BEGIN;
 
 ------------------------------------------------------------------
 -- 1. Quotes: human reference + who created / sent them
@@ -39,7 +38,7 @@ WITH ordered AS (
 UPDATE enquiry_quotes q
 SET quote_number = 'DMC-Q-' || to_char(o.created_date, 'YYYY') || '-' ||
                    lpad(nextval('quote_number_seq')::text, 5, '0')
-FROM ordered o
+    FROM ordered o
 WHERE q.id = o.id;
 
 ALTER TABLE enquiry_quotes ALTER COLUMN quote_number SET NOT NULL;
@@ -74,5 +73,3 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_payment_sub_active_ref
 CREATE UNIQUE INDEX IF NOT EXISTS uq_payment_sub_one_pending
     ON payment_submissions (quote_id)
     WHERE status = 'PENDING_VERIFICATION';
-
-COMMIT;

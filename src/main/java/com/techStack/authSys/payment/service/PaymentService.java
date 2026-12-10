@@ -1,13 +1,10 @@
 package com.techStack.authSys.payment.service;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.techStack.authSys.booking.models.Booking;
 import com.techStack.authSys.booking.models.BookingStatus;
 import com.techStack.authSys.booking.repository.BookingRepository;
-import com.techStack.authSys.booking.service.BookingService;
 import com.techStack.authSys.common.exception.CustomException;
 import com.techStack.authSys.common.exception.ResourceNotFoundException;
-import com.techStack.authSys.payment.dto.request.MpesaCallbackRequest;
 import com.techStack.authSys.payment.dto.request.StkPushRequest;
 import com.techStack.authSys.payment.dto.response.*;
 import com.techStack.authSys.payment.models.Payment;
@@ -16,391 +13,287 @@ import com.techStack.authSys.payment.models.PaymentStatus;
 import com.techStack.authSys.payment.repository.PaymentRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.reactive.function.client.WebClientResponseException;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
+import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 
 /**
- * PaymentService — orchestrator for the full M-Pesa payment lifecycle.
+ * Customer-facing M-Pesa payments: initiation, status polling, history, stats.
  *
- * Flow:
- *   1. Customer POSTs to /api/payments/mpesa/stk-push
- *      → initiateMpesaPayment(): load booking, create Payment(PENDING), call MpesaService.initiateStkPush()
- *      → return StkPushResponse with paymentId + checkoutRequestId
+ * Settlement (the only code that marks a payment SUCCESS and updates the booking) lives in
+ * MpesaSettlementService and is driven by MpesaReconciliationService after Daraja confirms.
  *
- *   2. Frontend polls GET /api/payments/{id}/status until not PENDING
- *
- *   3. Safaricom POSTs to /api/payments/mpesa/callback (async, no auth)
- *      → handleMpesaCallback(): find Payment by checkoutRequestId
- *        a. ResultCode == 0  → payment.markSuccess() → BookingService.confirmBooking()
- *        b. ResultCode == 1032 → payment.markCancelled()
- *        c. Anything else    → payment.markFailed()
- *
- * Threading: JPA calls on boundedElastic, WebClient calls stay on event loop.
+ * Rules: the customer enters any whole-KES amount up to the booking's outstanding balance
+ * (re-checked under a row lock); one pending attempt per booking; the Daraja HTTP call is
+ * never made inside a database transaction; a timeout is NOT treated as a failure.
  */
 @Slf4j
 @Service
 @RequiredArgsConstructor
+@ConditionalOnProperty(name = "payments.mpesa.enabled", havingValue = "true")
 public class PaymentService {
 
-    private final PaymentRepository  paymentRepository;
-    private final BookingRepository  bookingRepository;
-    private final BookingService     bookingService;
-    private final MpesaService       mpesaService;
-    private final ObjectMapper       objectMapper;
+    private record PaymentAttempt(UUID paymentId, UUID bookingId, BigDecimal amount) {}
 
-    // ── INITIATE ──────────────────────────────────────────────────────────────
+    private final PaymentRepository paymentRepository;
+    private final BookingRepository bookingRepository;
+    private final MpesaService mpesaService;
+    private final MpesaSettlementService settlement;
+    private final TransactionTemplate transactionTemplate;
 
-    /**
-     * Step 1: Initiate M-Pesa STK push for a booking.
-     *
-     * Guards:
-     *   - Booking must exist and be PENDING_PAYMENT
-     *   - No existing SUCCESS payment for this booking (prevent double-charge)
-     *   - Request customerId must match booking.customerId (IDOR prevention)
-     */
-    @Transactional
+    // ── Initiate ─────────────────────────────────────────────────────────────
+
     public Mono<StkPushResponse> initiateMpesaPayment(StkPushRequest req, String customerId) {
+        return Mono.fromCallable(() -> transactionTemplate.execute(tx -> createAttempt(req, customerId)))
+                .subscribeOn(Schedulers.boundedElastic())
+                .flatMap(attempt -> mpesaService
+                        .initiateStkPush(req.phoneNumber(), attempt.amount(),
+                                "BK-" + attempt.bookingId().toString().substring(0, 8).toUpperCase(),
+                                req.description())
+                        .flatMap(response -> onDarajaResponse(attempt, response))
+                        .onErrorResume(CustomException.class, Mono::error)
+                        .onErrorResume(WebClientResponseException.class, e ->
+                                e.getStatusCode().is4xxClientError() ? rejected(attempt, e) : ambiguous(attempt, e))
+                        .onErrorResume(e -> ambiguous(attempt, e)));
+    }
 
-        return Mono.fromCallable(() -> {
-            // Load and validate booking
-            Booking booking = bookingRepository.findByIdAndDeletedFalse(req.bookingId())
-                .orElseThrow(() -> new ResourceNotFoundException(HttpStatus.NOT_FOUND, "Booking not found: " + req.bookingId()));
+    /** One short transaction: lock the booking, validate everything, persist the PENDING attempt. */
+    private PaymentAttempt createAttempt(StkPushRequest req, String customerId) {
+        Booking booking = bookingRepository.findByIdAndDeletedFalseForUpdate(req.bookingId())
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        HttpStatus.NOT_FOUND, "Booking not found: " + req.bookingId()));
 
-            // IDOR — customer can only pay for their own booking
-            if (!booking.getCustomerId().equals(customerId)) {
-                throw new CustomException(HttpStatus.FORBIDDEN,
-                    "You are not authorised to pay for this booking");
-            }
+        // 404, not 403: customers must not be able to probe other people's booking ids.
+        if (!booking.getCustomerId().equals(customerId)) {
+            throw new ResourceNotFoundException(HttpStatus.NOT_FOUND, "Booking not found: " + req.bookingId());
+        }
+        if (booking.getStatus() != BookingStatus.PENDING_PAYMENT && booking.getStatus() != BookingStatus.CONFIRMED) {
+            throw new CustomException(HttpStatus.CONFLICT,
+                    "This booking cannot receive payments. Current status: " + booking.getStatus());
+        }
+        if (booking.getBalanceAmount() == null || booking.getBalanceAmount().signum() <= 0) {
+            throw new CustomException(HttpStatus.CONFLICT, "This booking is already fully paid.");
+        }
 
-            if (booking.getStatus() != BookingStatus.PENDING_PAYMENT) {
-                throw new CustomException(HttpStatus.BAD_REQUEST,
-                    "Booking is not awaiting payment. Current status: "
-                    + booking.getStatus().getDescription());
-            }
+        BigDecimal amount = req.amount();
+        if (amount == null || amount.signum() <= 0) {
+            throw new CustomException(HttpStatus.BAD_REQUEST, "Payment amount must be greater than zero.");
+        }
+        if (amount.stripTrailingZeros().scale() > 0) {
+            throw new CustomException(HttpStatus.BAD_REQUEST, "M-Pesa payments must be whole Kenyan shillings.");
+        }
+        if (amount.compareTo(booking.getBalanceAmount()) > 0) {
+            throw new CustomException(HttpStatus.BAD_REQUEST, "Payment exceeds the outstanding balance of "
+                    + booking.getCurrency() + " " + booking.getBalanceAmount().toPlainString());
+        }
 
-            // Prevent double-charge
-            if (paymentRepository.existsByBookingIdAndStatus(
-                    booking.getId(), PaymentStatus.SUCCESS)) {
-                throw new CustomException(HttpStatus.CONFLICT,
-                    "A successful payment already exists for this booking");
-            }
+        // Safe because the booking row is locked: a second request waits here, then sees this attempt.
+        if (paymentRepository.existsByBookingIdAndStatus(booking.getId(), PaymentStatus.PENDING)) {
+            throw new CustomException(HttpStatus.CONFLICT,
+                    "A payment is already awaiting confirmation. Please complete it or wait a few minutes.");
+        }
 
-            // Create PENDING payment row before calling Daraja
-            // (so we have a record even if the network call fails)
-            Payment payment = Payment.builder()
+        Payment payment = paymentRepository.saveAndFlush(Payment.builder()
                 .booking(booking)
                 .customerId(customerId)
-                .amount(booking.getTotalPrice())
+                .amount(amount)
                 .currency(booking.getCurrency())
                 .method(PaymentMethod.MPESA)
                 .status(PaymentStatus.PENDING)
                 .phoneNumber(req.phoneNumber())
-                .build();
+                .build());
 
-            return paymentRepository.save(payment);
+        return new PaymentAttempt(payment.getId(), booking.getId(), payment.getAmount());
+    }
 
-        })
-        .subscribeOn(Schedulers.boundedElastic())
-        // Chain the Daraja STK push (non-blocking WebClient stays on event loop)
-        .flatMap(savedPayment ->
-            mpesaService.initiateStkPush(
-                req.phoneNumber(),
-                savedPayment.getAmount(),
-                "BK-" + savedPayment.getBooking().getId().toString().substring(0, 8).toUpperCase(),
-                req.description()
-            )
-            .flatMap(darajaResp -> {
-                String checkoutRequestId = (String) darajaResp.get("CheckoutRequestID");
-                String merchantRequestId = (String) darajaResp.get("MerchantRequestID");
-                String responseCode      = (String) darajaResp.get("ResponseCode");
+    private Mono<StkPushResponse> onDarajaResponse(PaymentAttempt attempt, Map<String, Object> response) {
+        String code = Objects.toString(response.get("ResponseCode"), null);
 
-                if (!"0".equals(responseCode)) {
-                    // Daraja rejected the request synchronously
-                    String errMsg = (String) darajaResp.getOrDefault(
-                        "errorMessage", "STK push rejected by Safaricom");
-                    log.error("STK push rejected: {}", darajaResp);
-
-                    // Mark payment failed and save
-                    return Mono.fromCallable(() -> {
-                        savedPayment.markFailed(-1, errMsg, darajaResp.toString());
-                        paymentRepository.save(savedPayment);
-                        return savedPayment;
-                    })
+        if (!"0".equals(code)) {
+            String desc = Objects.toString(
+                    response.getOrDefault("errorMessage", response.get("ResponseDescription")),
+                    "Safaricom rejected the STK request.");
+            log.error("STK push rejected. paymentId={} response={}", attempt.paymentId(), response);
+            return Mono.fromCallable(() ->
+                            settlement.applyFailure(attempt.paymentId(), -1, desc, response.toString()))
                     .subscribeOn(Schedulers.boundedElastic())
-                    .flatMap(p -> Mono.error(new CustomException(
-                        HttpStatus.BAD_GATEWAY, "Payment initiation failed: " + errMsg)));
-                }
+                    .then(Mono.<StkPushResponse>error(new CustomException(
+                            HttpStatus.BAD_GATEWAY, "M-Pesa initiation failed: " + desc)));
+        }
 
-                // Update payment row with Daraja IDs
-                return Mono.fromCallable(() -> {
-                    savedPayment.setCheckoutRequestId(checkoutRequestId);
-                    savedPayment.setMerchantRequestId(merchantRequestId);
-                    paymentRepository.save(savedPayment);
+        String checkoutId = Objects.toString(response.get("CheckoutRequestID"), null);
+        String merchantId = Objects.toString(response.get("MerchantRequestID"), null);
+        if (checkoutId == null || merchantId == null) {
+            // Left PENDING on purpose: the reconciliation job escalates it to review.
+            log.error("Incomplete STK response. paymentId={}", attempt.paymentId());
+            return Mono.error(new CustomException(HttpStatus.BAD_GATEWAY,
+                    "We could not confirm your request with Safaricom. Please check your payment status before trying again."));
+        }
 
-                    log.info("STK push sent: paymentId={} checkoutRequestId={}",
-                        savedPayment.getId(), checkoutRequestId);
-
+        return Mono.fromCallable(() -> transactionTemplate.execute(tx -> {
+                    Payment p = paymentRepository.findById(attempt.paymentId()).orElseThrow();
+                    p.setCheckoutRequestId(checkoutId);
+                    p.setMerchantRequestId(merchantId);
+                    paymentRepository.save(p);
+                    log.info("STK push sent. paymentId={} checkoutRequestId={}", p.getId(), checkoutId);
                     return StkPushResponse.builder()
-                        .paymentId(savedPayment.getId())
-                        .checkoutRequestId(checkoutRequestId)
-                        .phoneNumber(req.phoneNumber())
-                        .amount(savedPayment.getAmount())
-                        .status("PENDING")
-                        .message("Check your phone and enter your M-Pesa PIN to complete payment.")
-                        .build();
-                }).subscribeOn(Schedulers.boundedElastic());
-            })
-        )
-        .onErrorResume(CustomException.class, Mono::error)
-        .onErrorResume(e -> {
-            log.error("STK push error: {}", e.getMessage(), e);
-            return Mono.error(new CustomException(HttpStatus.INTERNAL_SERVER_ERROR,
-                "Payment initiation failed. Please try again."));
-        });
+                            .paymentId(p.getId())
+                            .checkoutRequestId(checkoutId)
+                            .phoneNumber(p.getPhoneNumber())
+                            .amount(p.getAmount())
+                            .status(p.getStatus().name())
+                            .message("Check your phone and enter your M-Pesa PIN to complete payment.")
+                            .build();
+                }))
+                .subscribeOn(Schedulers.boundedElastic());
     }
 
-    // ── CALLBACK ──────────────────────────────────────────────────────────────
-
-    /**
-     * Step 3: Handle the async M-Pesa callback from Safaricom.
-     *
-     * This endpoint has NO authentication — Safaricom calls it directly.
-     * IP whitelisting at the reverse proxy (Nginx/Render) is the security layer.
-     *
-     * Processing:
-     *   a. ResultCode == 0   → markSuccess → confirmBooking (PENDING_PAYMENT → CONFIRMED)
-     *   b. ResultCode == 1032→ markCancelled
-     *   c. Any other code    → markFailed
-     *
-     * Always returns HTTP 200 to Safaricom — non-200 triggers retries.
-     * Errors are handled internally (logged, payment marked failed) without
-     * propagating to Safaricom's retry logic.
-     */
-    @Transactional
-    public Mono<Void> handleMpesaCallback(MpesaCallbackRequest callbackRequest) {
-
-        return Mono.fromCallable(() -> {
-            MpesaCallbackRequest.StkCallback stkCallback = callbackRequest.getStkCallback();
-
-            if (stkCallback == null) {
-                log.error("Malformed M-Pesa callback — stkCallback is null");
-                return null;
-            }
-
-            String checkoutRequestId = stkCallback.getCheckoutRequestId();
-            log.info("M-Pesa callback received: checkoutRequestId={} resultCode={}",
-                checkoutRequestId, stkCallback.getResultCode());
-
-            // Serialize raw payload for audit
-            String rawPayload;
-            try {
-                rawPayload = objectMapper.writeValueAsString(callbackRequest);
-            } catch (Exception e) {
-                rawPayload = callbackRequest.toString();
-            }
-
-            // Find the payment row by checkoutRequestId
-            Payment payment = paymentRepository
-                .findByCheckoutRequestId(checkoutRequestId)
-                .orElse(null);
-
-            if (payment == null) {
-                log.error("No payment found for checkoutRequestId: {}", checkoutRequestId);
-                return null; // Can't process — return 200 to Safaricom regardless
-            }
-
-            // Guard — only process PENDING payments
-            if (payment.getStatus() != PaymentStatus.PENDING) {
-                log.warn("Duplicate callback for already-processed payment: {} status={}",
-                    payment.getId(), payment.getStatus());
-                return null;
-            }
-
-            if (callbackRequest.isSuccess()) {
-                // ── SUCCESS path ─────────────────────────────────────────────
-                String receiptNumber = callbackRequest.getMetadataValue("MpesaReceiptNumber");
-                payment.markSuccess(receiptNumber, rawPayload);
-                paymentRepository.save(payment);
-
-                log.info("✅ Payment success: id={} receipt={} bookingId={}",
-                    payment.getId(), receiptNumber, payment.getBooking().getId());
-
-                // Transition booking PENDING_PAYMENT → CONFIRMED
-                // This is a blocking call inside fromCallable — correct pattern
-                bookingRepository.findByIdAndDeletedFalse(payment.getBooking().getId())
-                    .ifPresent(booking -> {
-                        if (booking.getStatus() == BookingStatus.PENDING_PAYMENT) {
-                            booking.confirm();
-                            bookingRepository.save(booking);
-                            log.info("✅ Booking confirmed: {} via payment {}",
-                                booking.getId(), payment.getId());
-                        }
-                    });
-
-            } else if (callbackRequest.isCancelledByUser()) {
-                // ── CANCELLED path ────────────────────────────────────────────
-                payment.markCancelled(rawPayload);
-                paymentRepository.save(payment);
-                log.info("🚫 Payment cancelled by customer: paymentId={}", payment.getId());
-
-            } else {
-                // ── FAILED path ───────────────────────────────────────────────
-                payment.markFailed(
-                    stkCallback.getResultCode(),
-                    stkCallback.getResultDesc(),
-                    rawPayload);
-                paymentRepository.save(payment);
-                log.warn("❌ Payment failed: paymentId={} code={} desc={}",
-                    payment.getId(), stkCallback.getResultCode(), stkCallback.getResultDesc());
-            }
-
-            return null;
-
-        })
-        .subscribeOn(Schedulers.boundedElastic())
-        .doOnError(e -> log.error("Error processing M-Pesa callback: {}", e.getMessage(), e))
-        .onErrorResume(e -> Mono.empty()) // Always return 200 to Safaricom
-        .then();
+    /** Daraja answered with a 4xx: the request was definitely not accepted, so the attempt is closed. */
+    private Mono<StkPushResponse> rejected(PaymentAttempt attempt, WebClientResponseException e) {
+        log.error("Daraja rejected STK request. paymentId={} status={} body={}",
+                attempt.paymentId(), e.getStatusCode(), e.getResponseBodyAsString());
+        return Mono.fromCallable(() -> settlement.applyFailure(attempt.paymentId(), -1,
+                        "Safaricom rejected the request (HTTP " + e.getStatusCode().value() + ")",
+                        e.getResponseBodyAsString()))
+                .subscribeOn(Schedulers.boundedElastic())
+                .then(Mono.<StkPushResponse>error(new CustomException(HttpStatus.BAD_GATEWAY,
+                        "M-Pesa could not start this payment. Please check the phone number and try again.")));
     }
 
-    // ── STATUS POLL ───────────────────────────────────────────────────────────
+    /** Timeout / 5xx / network error: Safaricom may have received the request, so do NOT mark it failed. */
+    private Mono<StkPushResponse> ambiguous(PaymentAttempt attempt, Throwable e) {
+        log.error("Ambiguous M-Pesa initiation outcome. paymentId={}", attempt.paymentId(), e);
+        return Mono.error(new CustomException(HttpStatus.BAD_GATEWAY,
+                "We could not confirm whether Safaricom received your request. "
+                        + "Please check your payment status before trying again."));
+    }
 
-    /**
-     * Frontend polls this after initiating payment.
-     * Returns PENDING until the callback arrives and updates the row.
-     */
+    // ── Status polling ───────────────────────────────────────────────────────
+
     public Mono<PaymentStatusResponse> getPaymentStatus(UUID paymentId, String customerId) {
         return Mono.fromCallable(() -> {
             Payment payment = paymentRepository.findById(paymentId)
-                .orElseThrow(() -> new ResourceNotFoundException(HttpStatus.NOT_FOUND,
-                    "Payment not found: " + paymentId));
-
-            // IDOR — customer can only check their own payment status
-            if (!payment.getCustomerId().equals(customerId)) {
-                throw new CustomException(HttpStatus.FORBIDDEN,
-                    "Not authorised to view this payment");
-            }
+                    .filter(p -> p.getCustomerId().equals(customerId))
+                    .orElseThrow(() -> new ResourceNotFoundException(
+                            HttpStatus.NOT_FOUND, "Payment not found: " + paymentId));
 
             String message = switch (payment.getStatus()) {
-                case PENDING   -> "Waiting for your M-Pesa confirmation...";
-                case SUCCESS   -> "Payment received! Your booking is confirmed.";
-                case FAILED    -> "Payment failed. " + payment.getResultDescription();
+                case PENDING -> "Waiting for your M-Pesa confirmation...";
+                case SUCCESS -> "Payment received. Thank you!";
+                case FAILED -> "The payment did not go through. You can try again.";
                 case CANCELLED -> "You cancelled the payment. You can try again.";
-                case REFUNDED  -> "This payment has been refunded.";
+                case EXPIRED -> "The payment prompt timed out. You can try again.";
+                case REQUIRES_REVIEW -> "We are confirming this payment with M-Pesa. If you were charged you do not "
+                        + "need to pay again; our team will update your booking.";
+                case REFUNDED -> "This payment has been refunded.";
             };
 
             return PaymentStatusResponse.builder()
-                .paymentId(payment.getId())
-                .status(payment.getStatus())
-                .statusDescription(payment.getStatus().getDescription())
-                .mpesaReceiptNumber(payment.getMpesaReceiptNumber())
-                .message(message)
-                .build();
-
+                    .paymentId(payment.getId())
+                    .status(payment.getStatus())
+                    .statusDescription(payment.getStatus().getDescription())
+                    .mpesaReceiptNumber(payment.getMpesaReceiptNumber())
+                    .message(message)
+                    .build();
         }).subscribeOn(Schedulers.boundedElastic());
     }
 
-    // ── READ ──────────────────────────────────────────────────────────────────
+    // ── Reads ────────────────────────────────────────────────────────────────
 
-    /**
-     * All payments for a booking — staff detail view.
-     */
     public Flux<PaymentResponse> getPaymentsByBooking(UUID bookingId) {
-        return Mono.fromCallable(() ->
-            paymentRepository.findByBookingIdOrderByInitiatedAtDesc(bookingId)
-                .stream().map(this::toResponse).toList()
-        ).subscribeOn(Schedulers.boundedElastic())
-         .flatMapMany(Flux::fromIterable);
+        return Mono.fromCallable(() -> paymentRepository.findByBookingIdOrderByInitiatedAtDesc(bookingId)
+                        .stream().map(this::toResponse).toList())
+                .subscribeOn(Schedulers.boundedElastic())
+                .flatMapMany(Flux::fromIterable);
     }
 
-    /**
-     * Payment history for the authenticated customer.
-     */
     public Flux<PaymentResponse> getMyPayments(String customerId) {
-        return Mono.fromCallable(() ->
-            paymentRepository.findByCustomerIdOrderByInitiatedAtDesc(customerId)
-                .stream().map(this::toResponse).toList()
-        ).subscribeOn(Schedulers.boundedElastic())
-         .flatMapMany(Flux::fromIterable);
+        return Mono.fromCallable(() -> paymentRepository.findByCustomerIdOrderByInitiatedAtDesc(customerId)
+                        .stream().map(this::toResponse).toList())
+                .subscribeOn(Schedulers.boundedElastic())
+                .flatMapMany(Flux::fromIterable);
     }
 
-    // ── STATS ─────────────────────────────────────────────────────────────────
+    // ── Stats ────────────────────────────────────────────────────────────────
 
-    /**
-     * Payment status counts and total revenue — admin dashboard.
-     */
     public Mono<PaymentStatsResponse> getStats() {
         return Mono.fromCallable(() -> {
-            long pending    = paymentRepository.countByStatus(PaymentStatus.PENDING);
+            long pending = paymentRepository.countByStatus(PaymentStatus.PENDING);
             long successful = paymentRepository.countByStatus(PaymentStatus.SUCCESS);
-            long failed     = paymentRepository.countByStatus(PaymentStatus.FAILED);
-            long cancelled  = paymentRepository.countByStatus(PaymentStatus.CANCELLED);
-            long refunded   = paymentRepository.countByStatus(PaymentStatus.REFUNDED);
+            long failed = paymentRepository.countByStatus(PaymentStatus.FAILED);
+            long cancelled = paymentRepository.countByStatus(PaymentStatus.CANCELLED);
+            long refunded = paymentRepository.countByStatus(PaymentStatus.REFUNDED);
+            long expired = paymentRepository.countByStatus(PaymentStatus.EXPIRED);
+            long review = paymentRepository.countByStatus(PaymentStatus.REQUIRES_REVIEW);
+            if (review > 0) {
+                log.warn("{} M-Pesa payment(s) are waiting for staff review", review);
+            }
 
             return PaymentStatsResponse.builder()
-                .pending(pending)
-                .successful(successful)
-                .failed(failed)
-                .cancelled(cancelled)
-                .refunded(refunded)
-                .totalRevenue(paymentRepository.sumSuccessfulAmount())
-                .totalAttempts(pending + successful + failed + cancelled + refunded)
-                .build();
-
+                    .pending(pending)
+                    .successful(successful)
+                    .failed(failed)
+                    .cancelled(cancelled)
+                    .refunded(refunded)
+                    .totalRevenue(paymentRepository.sumSuccessfulAmount())
+                    .totalAttempts(pending + successful + failed + cancelled + refunded + expired + review)
+                    .build();
         }).subscribeOn(Schedulers.boundedElastic());
     }
 
-    // ── REFUND ────────────────────────────────────────────────────────────────
+    // ── Refund (record only) ─────────────────────────────────────────────────
 
     /**
-     * Mark the payment as REFUNDED — ADMIN only.
-     * Called after BookingService.refundBooking() confirms the booking is CANCELLED.
-     * Actual money transfer is handled externally (manual M-Pesa reversal or
-     * Daraja B2C — Phase 2). This marks the record only.
+     * RECORDS that a booking's M-Pesa payments were refunded. It does not move money: call it only after
+     * the refund has actually been paid out (manual M-Pesa reversal or bank transfer).
      */
-    @Transactional
     public Mono<PaymentResponse> processRefund(UUID bookingId) {
-        return Mono.fromCallable(() -> {
-            Payment payment = paymentRepository
-                .findByBookingIdAndStatus(bookingId, PaymentStatus.SUCCESS)
-                .orElseThrow(() -> new ResourceNotFoundException(HttpStatus.NOT_FOUND,
-                    "No successful payment found for booking: " + bookingId));
-
-            payment.markRefunded();
-            Payment saved = paymentRepository.save(payment);
-            log.info("💰 Payment marked refunded: id={} bookingId={}", saved.getId(), bookingId);
-            return toResponse(saved);
-
-        }).subscribeOn(Schedulers.boundedElastic());
+        return Mono.fromCallable(() -> transactionTemplate.execute(tx -> {
+            List<Payment> paid = paymentRepository.findAllByBookingIdAndStatus(bookingId, PaymentStatus.SUCCESS);
+            if (paid.isEmpty()) {
+                throw new ResourceNotFoundException(HttpStatus.NOT_FOUND,
+                        "No successful payment found for booking: " + bookingId);
+            }
+            paid.forEach(p -> {
+                p.markRefunded();
+                paymentRepository.save(p);
+            });
+            log.info("Recorded refund of {} payment(s) for booking {}", paid.size(), bookingId);
+            return toResponse(paid.get(paid.size() - 1));
+        })).subscribeOn(Schedulers.boundedElastic());
     }
 
-    // ── Mapper ────────────────────────────────────────────────────────────────
+    // ── Mapping ──────────────────────────────────────────────────────────────
 
     private PaymentResponse toResponse(Payment p) {
         return PaymentResponse.builder()
-            .id(p.getId())
-            .bookingId(p.getBooking().getId())
-            .customerId(p.getCustomerId())
-            .amount(p.getAmount())
-            .currency(p.getCurrency())
-            .method(p.getMethod())
-            .status(p.getStatus())
-            .statusDescription(p.getStatus().getDescription())
-            .phoneNumber(p.getPhoneNumber())
-            .checkoutRequestId(p.getCheckoutRequestId())
-            .merchantRequestId(p.getMerchantRequestId())
-            .mpesaReceiptNumber(p.getMpesaReceiptNumber())
-            .resultCode(p.getResultCode())
-            .resultDescription(p.getResultDescription())
-            .initiatedAt(p.getInitiatedAt())
-            .completedAt(p.getCompletedAt())
-            .build();
+                .id(p.getId())
+                .bookingId(p.getBooking().getId())
+                .customerId(p.getCustomerId())
+                .amount(p.getAmount())
+                .currency(p.getCurrency())
+                .method(p.getMethod())
+                .status(p.getStatus())
+                .statusDescription(p.getStatus().getDescription())
+                .phoneNumber(p.getPhoneNumber())
+                .checkoutRequestId(p.getCheckoutRequestId())
+                .merchantRequestId(p.getMerchantRequestId())
+                .mpesaReceiptNumber(p.getMpesaReceiptNumber())
+                .resultCode(p.getResultCode())
+                .resultDescription(p.getResultDescription())
+                .initiatedAt(p.getInitiatedAt())
+                .completedAt(p.getCompletedAt())
+                .build();
     }
 }

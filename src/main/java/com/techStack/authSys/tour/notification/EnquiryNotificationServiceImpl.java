@@ -214,6 +214,30 @@ public class EnquiryNotificationServiceImpl implements EnquiryNotificationServic
                 "booking confirmation", booking.getBookingReference());
     }
 
+    @Override
+    public Mono<Void> sendBookingConfirmed(Booking booking) {
+        boolean fullyPaid = booking.getBalanceAmount() == null || booking.getBalanceAmount().signum() <= 0;
+
+        Map<String, Object> vars = new HashMap<>();
+        vars.put("fullName", booking.getCustomerName());
+        vars.put("tourName", booking.getTourName());
+        vars.put("bookingReference", booking.getBookingReference());
+        vars.put("tourDate", fmt(booking.getTourDate(), "To be confirmed"));
+        vars.put("travelerCount", booking.getTravelerCount());
+        vars.put("totalPrice", booking.getTotalPrice());
+        vars.put("amountPaid", booking.getAmountPaid());
+        vars.put("balanceAmount", booking.getBalanceAmount());
+        vars.put("currency", booking.getCurrency());
+        vars.put("fullyPaid", fullyPaid);
+        vars.put("paymentReference", booking.getPaymentReference() != null ? booking.getPaymentReference() : "-");
+        vars.put("portalUrl", frontendBaseUrl + "/me/bookings"); // adjust to your real customer bookings route
+
+        return deliver(booking.getCustomerEmail(),
+                String.format("Booking confirmed: %s (%s)", booking.getTourName(), booking.getBookingReference()),
+                "emails/booking_confirmed", vars,
+                "booking confirmation", booking.getBookingReference());
+    }
+
     // ── Closing the loop ─────────────────────────────────────────────────────
 
     @Override

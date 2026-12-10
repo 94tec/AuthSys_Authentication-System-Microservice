@@ -1,45 +1,127 @@
 <!DOCTYPE html>
-<html lang="en">
-<head><meta charset="UTF-8"><title>Booking Confirmed</title></head>
-<body style="font-family:Arial,sans-serif;color:#0B1F1A;background:#F5F1E8;margin:0;padding:0;">
-<table width="100%" cellpadding="0" cellspacing="0" style="background:#F5F1E8;padding:32px 0;">
-  <tr><td align="center">
-    <table width="560" cellpadding="0" cellspacing="0" style="background:#fff;border-radius:12px;overflow:hidden;border:1px solid #E8E2D4;">
-      <tr><td style="background:#0B1F1A;padding:28px 32px;">
-        <p style="color:#C9742F;font-size:20px;font-weight:bold;margin:0;">🌍 Kivana Trails & Safaris</p>
-        <p style="color:#F5F1E8;font-size:13px;margin:4px 0 0;">Your Adventure Awaits</p>
-      </td></tr>
-      <tr><td style="padding:32px;">
-        <!-- Stamp badge -->
-        <div style="text-align:center;margin-bottom:24px;">
-          <div style="display:inline-block;border:3px dashed #C9742F;border-radius:50%;width:80px;height:80px;line-height:80px;font-size:36px;">✓</div>
-        </div>
-        <h2 style="color:#3D5A4C;margin:0 0 8px;text-align:center;">Booking Confirmed!</h2>
-        <p style="color:#555;text-align:center;margin:0 0 28px;">Hi {{customerName}}, your payment is received and your adventure is locked in. See you on the trail!</p>
+<html lang="en" xmlns="http://www.w3.org/1999/xhtml">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="x-apple-disable-message-reformatting">
+  <title>Booking confirmed</title>
+</head>
+<body style="margin:0;padding:0;background:#F5F1E8;font-family:Arial,Helvetica,sans-serif;color:#0B1F1A;-webkit-text-size-adjust:100%;">
 
-        <table width="100%" style="background:#F5F1E8;border-radius:8px;padding:20px;margin-bottom:24px;">
-          <tr><td colspan="2" style="font-weight:bold;color:#0B1F1A;font-size:15px;padding-bottom:12px;border-bottom:1px solid #E8E2D4;">🎟 Your Booking Receipt</td></tr>
-          <tr><td style="color:#666;padding:8px 0 0;font-size:13px;">Reference</td>
-              <td style="color:#0B1F1A;font-weight:bold;padding:8px 0 0;font-size:13px;text-align:right;">#{{bookingId}}</td></tr>
-          <tr><td style="color:#666;padding:4px 0;font-size:13px;">Tour</td>
-              <td style="color:#0B1F1A;padding:4px 0;font-size:13px;text-align:right;">{{tourName}}</td></tr>
-          <tr><td style="color:#666;padding:4px 0;font-size:13px;">Date</td>
-              <td style="color:#0B1F1A;padding:4px 0;font-size:13px;text-align:right;">{{tourDate}}</td></tr>
-          <tr><td style="color:#666;padding:4px 0;font-size:13px;">Travelers</td>
-              <td style="color:#0B1F1A;padding:4px 0;font-size:13px;text-align:right;">{{travelerCount}}</td></tr>
-          <tr><td style="color:#666;padding:4px 0;font-size:13px;">M-Pesa Receipt</td>
-              <td style="color:#3D5A4C;font-weight:bold;padding:4px 0;font-size:13px;text-align:right;font-family:monospace;">{{paymentReference}}</td></tr>
-          <tr><td style="color:#666;padding:8px 0 0;font-size:14px;font-weight:bold;border-top:1px solid #E8E2D4;">Amount Paid</td>
-              <td style="color:#C9742F;padding:8px 0 0;font-size:14px;font-weight:bold;text-align:right;border-top:1px solid #E8E2D4;">{{currency}} {{totalPrice}}</td></tr>
+<!-- Inbox preview text -->
+<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:#F5F1E8;font-size:1px;line-height:1px;">
+  Booking {{bookingReference}} for {{tourName}} is confirmed. {{paymentStatusLabel}}.
+</div>
+
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#F5F1E8;">
+  <tr><td align="center" style="padding:32px 12px;">
+
+    <table role="presentation" width="560" cellpadding="0" cellspacing="0"
+           style="width:100%;max-width:560px;background:#FFFFFF;border-radius:14px;overflow:hidden;border:1px solid #E8E2D4;">
+
+      <!-- Header -->
+      <tr><td style="background:#0B1F1A;padding:26px 32px;">
+        <p style="margin:0;color:#C9742F;font-size:20px;font-weight:bold;letter-spacing:0.3px;">&#127757; Kivana Trails &amp; Safaris</p>
+        <p style="margin:4px 0 0;color:#F5F1E8;font-size:13px;opacity:0.85;">Your adventure awaits</p>
+      </td></tr>
+
+      <!-- Hero -->
+      <tr><td style="padding:36px 32px 8px;text-align:center;">
+        <table role="presentation" cellpadding="0" cellspacing="0" align="center" style="margin:0 auto 18px;">
+          <tr><td width="72" height="72" align="center" valign="middle"
+                  style="width:72px;height:72px;border:3px dashed #C9742F;border-radius:50%;font-size:34px;line-height:72px;color:#3D5A4C;font-weight:bold;">&#10003;</td></tr>
         </table>
+        <h1 style="margin:0 0 10px;font-size:26px;line-height:1.25;color:#3D5A4C;">Booking confirmed!</h1>
+        <p style="margin:0;font-size:15px;line-height:1.6;color:#555555;">
+          Hi {{customerName}}, we've received your payment and your place is secured. See you on the trail!
+        </p>
+        <p style="margin:18px 0 0;">
+            <span style="display:inline-block;background:#E8F0EC;color:#3D5A4C;font-size:12px;font-weight:bold;letter-spacing:0.8px;text-transform:uppercase;padding:6px 14px;border-radius:999px;">
+              {{paymentStatusLabel}}
+            </span>
+        </p>
+      </td></tr>
 
-        <p style="color:#555;font-size:13px;">We'll send you a reminder the day before your tour. View your booking details and itinerary online.</p>
-        <a href="{{bookingPortalUrl}}" style="display:inline-block;background:#C9742F;color:#fff;padding:12px 28px;border-radius:8px;text-decoration:none;font-weight:bold;margin-top:8px;">View My Booking</a>
+      <!-- Tour card -->
+      <tr><td style="padding:24px 32px 0;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0"
+               style="background:#F5F1E8;border-radius:10px;border-left:4px solid #C9742F;">
+          <tr><td style="padding:16px 18px;">
+            <p style="margin:0;font-size:11px;letter-spacing:1.4px;text-transform:uppercase;color:#C9742F;font-weight:bold;">Your tour</p>
+            <p style="margin:4px 0 0;font-size:18px;font-weight:bold;color:#0B1F1A;">{{tourName}}</p>
+            <p style="margin:6px 0 0;font-size:13px;color:#555555;">{{tourDate}} &nbsp;&middot;&nbsp; {{travelerCount}} traveller(s)</p>
+          </td></tr>
+        </table>
       </td></tr>
+
+      <!-- Payment summary -->
+      <tr><td style="padding:20px 32px 0;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0"
+               style="border:1px solid #E8E2D4;border-radius:10px;">
+          <tr>
+            <td width="33%" align="center" style="padding:14px 6px;border-right:1px solid #E8E2D4;">
+              <p style="margin:0;font-size:11px;color:#888888;text-transform:uppercase;letter-spacing:0.8px;">Total</p>
+              <p style="margin:4px 0 0;font-size:14px;font-weight:bold;color:#0B1F1A;">{{totalPriceDisplay}}</p>
+            </td>
+            <td width="34%" align="center" style="padding:14px 6px;border-right:1px solid #E8E2D4;">
+              <p style="margin:0;font-size:11px;color:#888888;text-transform:uppercase;letter-spacing:0.8px;">Paid</p>
+              <p style="margin:4px 0 0;font-size:14px;font-weight:bold;color:#3D5A4C;">{{amountPaidDisplay}}</p>
+            </td>
+            <td width="33%" align="center" style="padding:14px 6px;">
+              <p style="margin:0;font-size:11px;color:#888888;text-transform:uppercase;letter-spacing:0.8px;">Balance</p>
+              <p style="margin:4px 0 0;font-size:14px;font-weight:bold;color:#C9742F;">{{balanceDisplay}}</p>
+            </td>
+          </tr>
+        </table>
+        <p style="margin:12px 0 0;font-size:13px;line-height:1.6;color:#555555;">{{balanceNote}}</p>
+      </td></tr>
+
+      <!-- Receipt -->
+      <tr><td style="padding:22px 32px 0;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+          <tr><td colspan="2" style="padding-bottom:10px;border-bottom:1px solid #E8E2D4;font-size:15px;font-weight:bold;color:#0B1F1A;">&#127903; Your booking receipt</td></tr>
+          <tr>
+            <td style="padding:10px 0 4px;font-size:13px;color:#666666;">Booking reference</td>
+            <td align="right" style="padding:10px 0 4px;font-size:13px;font-weight:bold;color:#0B1F1A;">{{bookingReference}}</td>
+          </tr>
+          <tr>
+            <td style="padding:4px 0;font-size:13px;color:#666666;">M-Pesa receipt</td>
+            <td align="right" style="padding:4px 0;font-size:13px;font-weight:bold;color:#3D5A4C;font-family:'Courier New',monospace;">{{paymentReference}}</td>
+          </tr>
+        </table>
+      </td></tr>
+
+      <!-- What happens next -->
+      <tr><td style="padding:24px 32px 0;">
+        <p style="margin:0 0 10px;font-size:15px;font-weight:bold;color:#0B1F1A;">What happens next</p>
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="font-size:13px;line-height:1.6;color:#555555;">
+          <tr><td width="26" valign="top" style="padding:3px 0;color:#C9742F;font-weight:bold;">1.</td>
+            <td style="padding:3px 0;">Keep your booking reference handy: you'll need it if you contact us.</td></tr>
+          <tr><td width="26" valign="top" style="padding:3px 0;color:#C9742F;font-weight:bold;">2.</td>
+            <td style="padding:3px 0;">We'll send you a reminder the day before your tour.</td></tr>
+          <tr><td width="26" valign="top" style="padding:3px 0;color:#C9742F;font-weight:bold;">3.</td>
+            <td style="padding:3px 0;">View your booking details and itinerary online at any time.</td></tr>
+        </table>
+      </td></tr>
+
+      <!-- Button -->
+      <tr><td align="center" style="padding:28px 32px 36px;">
+        <table role="presentation" cellpadding="0" cellspacing="0">
+          <tr><td align="center" bgcolor="#C9742F" style="border-radius:8px;">
+            <a href="{{bookingPortalUrl}}"
+               style="display:inline-block;padding:14px 34px;font-size:15px;font-weight:bold;color:#FFFFFF;text-decoration:none;border-radius:8px;">View my booking</a>
+          </td></tr>
+        </table>
+      </td></tr>
+
+      <!-- Footer -->
       <tr><td style="background:#F5F1E8;padding:20px 32px;text-align:center;border-top:1px solid #E8E2D4;">
-        <p style="color:#888;font-size:12px;margin:0;">Questions? <a href="mailto:{{supportEmail}}" style="color:#C9742F;">{{supportEmail}}</a></p>
-        <p style="color:#aaa;font-size:11px;margin:6px 0 0;">© {{companyName}}</p>
+        <p style="margin:0;font-size:12px;color:#888888;">
+          Questions? <a href="mailto:{{supportEmail}}" style="color:#C9742F;text-decoration:none;">{{supportEmail}}</a>
+        </p>
+        <p style="margin:6px 0 0;font-size:11px;color:#AAAAAA;">&copy; {{companyName}}</p>
       </td></tr>
+
     </table>
   </td></tr>
 </table>

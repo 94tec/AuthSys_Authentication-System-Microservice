@@ -149,9 +149,20 @@ public interface BookingRepository extends JpaRepository<Booking, UUID> {
 
     // PaymentSubmissionRepository
     @Query("select s from PaymentSubmission s where s.quote.id = :quoteId " +
-            "and s.status = com.techStack.authSys.tour.models.PaymentSubmissionStatus.VERIFIED " +
+            "and s.status = PaymentSubmissionStatus.VERIFIED " +
             "and s.relatedBookingId is null")
     List<PaymentSubmission> findVerifiedUnlinkedByQuoteId(@Param("quoteId") UUID quoteId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+    SELECT b
+    FROM Booking b
+    WHERE b.id = :id
+      AND b.deleted = false
+    """)
+    Optional<Booking> findByIdAndDeletedFalseForUpdate(
+            @Param("id") UUID id
+    );
 
     @Query("""
     select sum(b.totalPrice) as totalRevenue, count(b) as completedCount

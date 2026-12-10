@@ -9,9 +9,9 @@ import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.server.reactive.ServerHttpRequest;
-import org.springframework.stereotype.Component;
 import org.springframework.web.server.ServerWebExchange;
 import org.springframework.web.server.WebFilter;
 import org.springframework.web.server.WebFilterChain;
@@ -28,21 +28,21 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Rate Limiting Filter
+ * Rate Limiting Filter (registered as a bean in SecurityConfig).
  *
- * Applies global and per-IP request rate limits before authentication runs.
- * Authentication itself is handled solely by FirebaseSecurityContextRepository —
- * this filter no longer authenticates. It previously duplicated that work via
- * its own call to FirebaseAuthenticationManager.authenticate(), which raced
- * against FirebaseSecurityContextRepository.load() on every request: the two
- * independent authentication attempts could disagree (one succeeding, one
- * silently failing and falling back to anonymous), producing intermittent
- * AccessDeniedException on endpoints the user was actually authorized for.
- * That path is removed entirely — this filter now only gates on rate limits
- * and passes every request through to the rest of the chain.
+ * Applies a global limit and per-IP limits before authentication runs. Authentication itself is
+ * done solely by FirebaseSecurityContextRepository; this filter only gates on rate limits.
+ *
+ * Two tiers per IP, each with its own bucket:
+ *   "auth": login, registration, OTP, email verification, first-time setup, password reset,
+ *           super-admin bootstrap. These are the brute-force targets, so they are limited
+ *           (previously they were exempt, which left them unprotected).
+ *   "api" : everything else.
+ *
+ * Exempt (never limited): docs, health, static assets, and the Safaricom callback, whose traffic
+ * comes from a few shared IPs and is protected by a URL secret and an IP allowlist instead.
  */
 @Slf4j
-//@Component
 @RequiredArgsConstructor
 public class FirebaseAuthFilter implements WebFilter {
 
@@ -50,48 +50,26 @@ public class FirebaseAuthFilter implements WebFilter {
        Constants
        ========================= */
 
-    private static final Set<String> PUBLIC_PATHS = Set.of(
-            // Swagger UI
-            "/swagger-ui.html",
-            "/swagger-ui/",
-            "/v3/api-docs/",
-            "/webjars/",
+    /** Exact paths, or prefixes when they end with "/". Not rate limited at all. */
+    private static final Set<String> UNLIMITED_PATHS = Set.of(
+            "/swagger-ui.html", "/swagger-ui/", "/v3/api-docs/", "/webjars/",
+            "/actuator/health", "/actuator/health/", "/health/", "/favicon.ico",
+            "/static/", "/css/", "/js/", "/images/",
+            "/api/payments/mpesa/callback/"
+    );
 
-            // Health checks
-            "/actuator/",
-            "/health/",
-            "/favicon.ico",
-
-            // Static resources
-            "/static/",
-            "/css/",
-            "/js/",
-            "/images/",
-
-            // Authentication endpoints
+    /** Brute-force targets: limited with the stricter "ipSensitive" budget. */
+    private static final Set<String> SENSITIVE_PATHS = Set.of(
             "/api/auth/login",
             "/api/auth/register",
             "/api/auth/verify-email",
             "/api/auth/resend-verification",
             "/api/auth/check-email",
-            "/api/auth/logout",
             "/api/auth/first-time-setup/",
             "/api/auth/login-otp/",
             "/api/otp/",
             "/api/password-reset/",
-
-            "/api/auth/sso/handoff-code", // still needs auth — this is fine as-is
-            "/api/auth/sso/redeem",
-
-            // Super Admin bootstrap
-            "/api/super-admin/register",
-            "/api/super-admin/login"
-    );
-
-    private static final Set<String> SENSITIVE_PATHS = Set.of(
-            "/api/auth/login",
-            "/api/register",
-            "/api/password-reset"
+            "/api/super-admin/"
     );
 
     /* =========================
@@ -102,8 +80,17 @@ public class FirebaseAuthFilter implements WebFilter {
     private final MeterRegistry meterRegistry;
     private final Clock clock;
 
+    /**
+     * How many proxies in front of the app append to X-Forwarded-For (default 1, e.g. just the host's
+     * load balancer). The client IP is the entry that many places from the RIGHT, because everything
+     * to the left can be forged by the caller. Use 2 if a CDN sits in front of the load balancer.
+     * Check with a real request (log the header once) before relying on it.
+     */
+    @Value("${app.security.trusted-proxy-hops:1}")
+    private int trustedProxyHops = 1;
+
     /* =========================
-       Rate Limiting
+       Rate Limiting State
        ========================= */
 
     private Bucket globalRateLimiter;
@@ -117,8 +104,6 @@ public class FirebaseAuthFilter implements WebFilter {
 
     @PostConstruct
     public void init() {
-        Instant now = clock.instant();
-
         this.globalRateLimiter = Bucket.builder()
                 .addLimit(Bandwidth.classic(
                         rateLimitProperties.getGlobal(),
@@ -132,53 +117,51 @@ public class FirebaseAuthFilter implements WebFilter {
         cleanupExecutor.scheduleAtFixedRate(this::cleanupOldRateLimiters, 1, 1, TimeUnit.HOURS);
         meterRegistry.gauge("auth.rate_limit.ips", ipRateLimiters, Map::size);
 
-        log.info("FirebaseAuthFilter (rate-limit only) initialized at {}", now);
+        log.info("FirebaseAuthFilter (rate-limit only) initialized at {} (trusted proxy hops: {})",
+                clock.instant(), trustedProxyHops);
     }
 
     @PreDestroy
     public void shutdown() {
-        Instant now = clock.instant();
         cleanupExecutor.shutdown();
-        log.info("FirebaseAuthFilter shutdown at {}", now);
+        log.info("FirebaseAuthFilter shutdown at {}", clock.instant());
     }
 
     /* =========================
-       Filter Implementation
+       Filter
        ========================= */
 
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, WebFilterChain chain) {
         ServerHttpRequest request = exchange.getRequest();
         String path = request.getPath().value();
-        String clientIp = getClientIp(request);
-        Instant now = clock.instant();
 
-        // ✅ Check if path is public - skip rate limiting entirely for these
-        if (isPublicPath(path)) {
-            log.debug("Public path accessed: {} from IP: {} at {}", path, clientIp, now);
+        if (matches(UNLIMITED_PATHS, path)) {
             return chain.filter(exchange);
         }
 
-        log.debug("Protected path accessed: {} from IP: {} at {}", path, clientIp, now);
+        boolean sensitive = matches(SENSITIVE_PATHS, path);
+        String clientIp = getClientIp(request);
+        Instant now = clock.instant();
 
-        // ✅ Check global rate limit
         if (!globalRateLimiter.tryConsume(1)) {
             meterRegistry.counter("auth.rate_limit.global_hits").increment();
-            log.warn("⚠️ Global rate limit exceeded for IP: {} at {}", clientIp, now);
+            log.warn("Global rate limit exceeded (IP {}) at {}", clientIp, now);
             return respondWithTooManyRequests(exchange);
         }
 
-        // ✅ Get or create IP-specific rate limiter
-        Bucket ipBucket = getOrCreateIpBucket(clientIp, path, now);
+        // One bucket per IP per tier, so a burst of normal API calls cannot consume the login budget
+        // (and the tier is decided by THIS request's path, not by whichever path came first).
+        String key = clientIp + (sensitive ? "|auth" : "|api");
+        Bucket ipBucket = getOrCreateIpBucket(key, sensitive, now);
 
-        // ✅ Check IP-specific rate limit
         if (!ipBucket.tryConsume(1)) {
-            meterRegistry.counter("auth.rate_limit.ip_hits", "ip", clientIp).increment();
-            log.warn("⚠️ Rate limit exceeded for IP: {} on path: {} at {}", clientIp, path, now);
+            // Tag by tier, never by IP: an IP tag would create one metric series per client.
+            meterRegistry.counter("auth.rate_limit.ip_hits", "tier", sensitive ? "auth" : "api").increment();
+            log.warn("Rate limit exceeded: IP {} tier {} path {}", clientIp, sensitive ? "auth" : "api", path);
             return respondWithTooManyRequests(exchange);
         }
 
-        // Rate limits passed — hand off to the rest of the chain.
         // Authentication happens downstream, solely via FirebaseSecurityContextRepository.
         return chain.filter(exchange);
     }
@@ -187,107 +170,87 @@ public class FirebaseAuthFilter implements WebFilter {
        Rate Limiting Methods
        ========================= */
 
-    private Bucket createIpRateLimiter(String path) {
-        int limit = isSensitivePath(path) ?
-                rateLimitProperties.getIpSensitive() :
-                rateLimitProperties.getIpStandard();
+    private Bucket createIpRateLimiter(boolean sensitive) {
+        int limit = sensitive
+                ? rateLimitProperties.getIpSensitive()
+                : rateLimitProperties.getIpStandard();
 
         return Bucket.builder()
                 .addLimit(Bandwidth.classic(
                         limit,
-                        Refill.intervally(
-                                limit,
-                                Duration.ofMinutes(rateLimitProperties.getWindowMinutes())
-                        )
+                        Refill.intervally(limit, Duration.ofMinutes(rateLimitProperties.getWindowMinutes()))
                 ))
                 .build();
     }
 
-    private Bucket getOrCreateIpBucket(String ip, String path, Instant now) {
-        ipLastAccessMap.put(ip, now);
-        return ipRateLimiters.computeIfAbsent(ip, k -> createIpRateLimiter(path));
+    private Bucket getOrCreateIpBucket(String key, boolean sensitive, Instant now) {
+        ipLastAccessMap.put(key, now);
+        return ipRateLimiters.computeIfAbsent(key, k -> createIpRateLimiter(sensitive));
     }
 
     private void cleanupOldRateLimiters() {
-        Instant now = clock.instant();
-        Instant threshold = now.minus(Duration.ofHours(24));
+        Instant threshold = clock.instant().minus(Duration.ofHours(24));
 
         ipLastAccessMap.entrySet().removeIf(entry -> {
-            boolean shouldRemove = entry.getValue().isBefore(threshold);
-            if (shouldRemove) {
+            boolean stale = entry.getValue().isBefore(threshold);
+            if (stale) {
                 ipRateLimiters.remove(entry.getKey());
-                log.debug("Removed stale rate limiter for IP: {}", entry.getKey());
             }
-            return shouldRemove;
+            return stale;
         });
 
-        log.info("🧹 Rate limiter cleanup completed at {}. Active IPs: {}",
-                now, ipRateLimiters.size());
+        log.info("Rate limiter cleanup completed. Active buckets: {}", ipRateLimiters.size());
     }
 
     /* =========================
-       Response Methods
+       Response
        ========================= */
 
     private Mono<Void> respondWithTooManyRequests(ServerWebExchange exchange) {
         if (exchange.getResponse().isCommitted()) {
-            log.warn("Response already committed — skipping 429 write at {}", clock.instant());
+            log.warn("Response already committed, skipping 429 write");
             return Mono.empty();
         }
 
-        exchange.getResponse().getHeaders().set("X-RateLimit-Exceeded", clock.instant().toString());
         exchange.getResponse().getHeaders().set(
-                "Retry-After",
-                String.valueOf(rateLimitProperties.getWindowMinutes() * 60)
-        );
+                "Retry-After", String.valueOf(rateLimitProperties.getWindowMinutes() * 60));
 
-        boolean statusSet = exchange.getResponse().setStatusCode(HttpStatus.TOO_MANY_REQUESTS);
-        if (!statusSet) {
-            log.warn("Could not set 429 status — response likely already committed at {}", clock.instant());
+        if (!exchange.getResponse().setStatusCode(HttpStatus.TOO_MANY_REQUESTS)) {
+            log.warn("Could not set 429 status, response likely already committed");
             return Mono.empty();
         }
-
         return exchange.getResponse().setComplete();
     }
 
     /* =========================
-       Utility Methods
+       Utilities
        ========================= */
 
+    /** Takes the X-Forwarded-For entry our own proxy appended; anything further left is caller-controlled. */
     private String getClientIp(ServerHttpRequest request) {
         String xff = request.getHeaders().getFirst("X-Forwarded-For");
-        if (xff != null && !xff.isEmpty()) {
-            return xff.split(",")[0].trim();
+        if (xff != null && !xff.isBlank()) {
+            String[] hops = xff.split(",");
+            int index = Math.max(0, hops.length - Math.max(1, trustedProxyHops));
+            String candidate = hops[index].trim();
+            if (!candidate.isEmpty()) {
+                return candidate;
+            }
         }
 
         if (request.getRemoteAddress() != null) {
             return request.getRemoteAddress().getAddress().getHostAddress();
         }
-
         return "unknown";
     }
 
-    private boolean isPublicPath(String path) {
-        return PUBLIC_PATHS.stream().anyMatch(publicPath -> {
-            if (path.equals(publicPath)) {
+    /** True if path equals an entry, or starts with an entry that ends in "/". */
+    private static boolean matches(Set<String> patterns, String path) {
+        for (String pattern : patterns) {
+            if (path.equals(pattern) || (pattern.endsWith("/") && path.startsWith(pattern))) {
                 return true;
             }
-            if (publicPath.endsWith("/") && path.startsWith(publicPath)) {
-                return true;
-            }
-            return false;
-        });
-    }
-
-    private boolean isSensitivePath(String path) {
-        return SENSITIVE_PATHS.stream().anyMatch(sensitivePath -> {
-            if (path.equals(sensitivePath)) {
-                return true;
-            }
-            if (sensitivePath.endsWith("/") && path.startsWith(sensitivePath)) {
-                return true;
-            }
-            return false;
-        });
+        }
+        return false;
     }
 }

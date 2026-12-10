@@ -1,21 +1,44 @@
+
 package com.techStack.authSys.payment.config;
 
 import lombok.Getter;
 import lombok.Setter;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.ConfigurationProperties;
-import org.springframework.context.annotation.Configuration;
+import org.springframework.validation.annotation.Validated;
 
 @Getter
 @Setter
-@Configuration
-@ConfigurationProperties(prefix = "mpesa")
+@Validated
+@ConfigurationProperties(prefix = "payments.mpesa")
+@ConditionalOnProperty(name = "payments.mpesa.enabled", havingValue = "true")
 public class MpesaConfig {
-    @ConfigurationProperties(prefix = "company.payment")
-    public record CompanyPaymentDetails(
-            String mpesaPaybill, String mpesaAccount, String bankName,
-            String bankAccountNumber, String bankAccountName,
-            String bankBranch, String bankSwift) {}
 
-    @ConfigurationProperties(prefix = "company.profile")
-    public record CompanyProfile(String address, String phone, String kraPin, String email) {}
+    /**
+     * Daraja environment: sandbox or production.
+     */
+    private String environment = "sandbox";
+
+    private String consumerKey;
+    private String consumerSecret;
+    private String shortcode;
+    private String passkey;
+
+    /**
+     * Transaction type:
+     * CustomerPayBillOnline or CustomerBuyGoodsOnline.
+     */
+
+    private String callbackSecret;
+    private String transactionType = "CustomerPayBillOnline";
+
+    private String callbackUrl;
+
+    private String authUrl;
+    private String stkPushUrl;
+    private String stkQueryUrl;
+
+    public boolean isProduction() {
+        return "production".equalsIgnoreCase(environment);
+    }
 }

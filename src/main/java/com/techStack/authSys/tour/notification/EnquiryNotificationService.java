@@ -34,6 +34,7 @@ public interface EnquiryNotificationService {
 
     // Booking
     Mono<Void> sendBookingConfirmedWithItinerary(TourEnquiry enquiry, Booking booking, Tour tour, String pickupLocation, LocalTime pickupTime);
+    Mono<Void> sendBookingConfirmed(Booking booking);
 
     // Closing the loop
     Mono<Void> sendFollowUpClosed(TourEnquiry enquiry, String tourName);

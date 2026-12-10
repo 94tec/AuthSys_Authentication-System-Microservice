@@ -2,11 +2,14 @@ package com.techStack.authSys.payment.repository;
 
 import com.techStack.authSys.payment.models.Payment;
 import com.techStack.authSys.payment.models.PaymentStatus;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
+import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -89,9 +92,33 @@ public interface PaymentRepository extends JpaRepository<Payment, UUID> {
             """)
     java.math.BigDecimal sumSuccessfulAmountByTour(@Param("tourId") UUID tourId);
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+    SELECT p
+    FROM Payment p
+    WHERE p.checkoutRequestId = :checkoutRequestId
+    """)
+    Optional<Payment> findByCheckoutRequestIdForUpdate(
+            @Param("checkoutRequestId") String checkoutRequestId
+    );
+
     /**
      * Existence check — does a SUCCESS payment already exist for this booking?
      * Guard in PaymentService to prevent double-confirming.
      */
     boolean existsByBookingIdAndStatus(UUID bookingId, PaymentStatus status);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select p from Payment p where p.id = :id")
+    Optional<Payment> findByIdForUpdate(@Param("id") UUID id);
+
+    List<Payment> findAllByBookingIdAndStatus(UUID bookingId, PaymentStatus status);
+
+    boolean existsByMpesaReceiptNumberAndIdNot(String receipt, UUID id);
+
+    /** Has this M-Pesa receipt already been recorded on any payment? */
+    boolean existsByMpesaReceiptNumber(String mpesaReceiptNumber);
+
+    List<Payment> findTop50ByStatusAndInitiatedAtBeforeOrderByInitiatedAtAsc(
+            PaymentStatus status, OffsetDateTime cutoff);
 }

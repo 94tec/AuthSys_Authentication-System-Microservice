@@ -12,38 +12,23 @@ import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 
 /**
- * Payment record for a Kivana Trails & Safaris booking.
+ * One M-Pesa payment attempt for a booking. A booking may have several rows
+ * (retries, deposit then balance), and several may be SUCCESS.
  *
- * One Payment is created per payment attempt.
- * A booking may have multiple Payment rows if the first attempt fails
- * and the customer retries — only one SUCCESS payment should exist per booking.
- *
- * Created by PaymentService.initiateMpesaPayment() when the STK push is sent.
- * Updated by PaymentService.handleMpesaCallback() when Safaricom calls back.
- *
- * On status → SUCCESS:
- *   PaymentService calls BookingService.confirmBooking(bookingId, mpesaReceiptNumber)
- *   which transitions Booking.status → CONFIRMED and sets paymentReference.
- *
- * Columns:
- *   checkoutRequestId   — Safaricom's STK push request identifier
- *                         used to match the async callback to this Payment row.
- *   merchantRequestId   — Safaricom's merchant-side request ID (pair with above).
- *   mpesaReceiptNumber  — Safaricom transaction ID on SUCCESS (e.g. "QHT7AN6BA2").
- *                         Stored on Payment AND passed to Booking.confirm() as paymentReference.
- *   rawCallbackPayload  — full JSON from Safaricom callback, stored for audit/replay.
- *   phoneNumber         — the number STK push was sent to (for receipts).
+ * State changes go through the guarded domain methods below; they refuse
+ * illegal transitions and are safe to call twice for the same outcome.
+ * Settlement is done by MpesaSettlementService, never directly from a callback.
  */
 @Entity
 @Table(
-    name = "payments",
-    indexes = {
-        @Index(name = "idx_payment_booking",            columnList = "booking_id"),
-        @Index(name = "idx_payment_status",             columnList = "status"),
-        @Index(name = "idx_payment_checkout_request",   columnList = "checkout_request_id"),
-        @Index(name = "idx_payment_mpesa_receipt",      columnList = "mpesa_receipt_number"),
-        @Index(name = "idx_payment_customer",           columnList = "customer_id")
-    }
+        name = "payments",
+        indexes = {
+                @Index(name = "idx_payment_booking",          columnList = "booking_id"),
+                @Index(name = "idx_payment_status",           columnList = "status"),
+                @Index(name = "idx_payment_checkout_request", columnList = "checkout_request_id"),
+                @Index(name = "idx_payment_mpesa_receipt",    columnList = "mpesa_receipt_number"),
+                @Index(name = "idx_payment_customer",         columnList = "customer_id")
+        }
 )
 @Getter
 @Setter
@@ -52,22 +37,15 @@ import java.time.OffsetDateTime;
 @Builder
 public class Payment extends BaseEntity {
 
-    // ── Booking link ─────────────────────────────────────────────────────────
-
     @NotNull
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumn(name = "booking_id", nullable = false, updatable = false)
     private Booking booking;
 
-    /**
-     * Denormalised customer ID — allows payment queries without joining Booking.
-     * Matches Booking.customerId (Firebase UID).
-     */
+    /** Denormalised Firebase UID of the paying customer. */
     @NotBlank
     @Column(name = "customer_id", nullable = false, length = 128, updatable = false)
     private String customerId;
-
-    // ── Amount ───────────────────────────────────────────────────────────────
 
     @NotNull
     @DecimalMin("1.00")
@@ -77,8 +55,6 @@ public class Payment extends BaseEntity {
     @Column(name = "currency", length = 3, nullable = false, updatable = false)
     @Builder.Default
     private String currency = "KES";
-
-    // ── Method & status ───────────────────────────────────────────────────────
 
     @NotNull
     @Enumerated(EnumType.STRING)
@@ -91,115 +67,124 @@ public class Payment extends BaseEntity {
     @Builder.Default
     private PaymentStatus status = PaymentStatus.PENDING;
 
-    // ── M-Pesa Daraja fields ──────────────────────────────────────────────────
+    // ── Daraja fields ────────────────────────────────────────────────────────
 
-    /**
-     * Phone number the STK push was sent to.
-     * Format: 2547XXXXXXXX (no leading +).
-     */
+    /** Number the STK push was sent to, format 2547XXXXXXXX. */
     @Column(name = "phone_number", length = 20)
     private String phoneNumber;
 
-    /**
-     * Safaricom STK push CheckoutRequestID.
-     * Used as the key to match the async callback to this Payment row.
-     * e.g. "ws_CO_191220191020363925"
-     */
+    /** Safaricom CheckoutRequestID: the key for callbacks and STK Query. Unique when present. */
     @Column(name = "checkout_request_id", length = 100)
     private String checkoutRequestId;
 
-    /**
-     * Safaricom MerchantRequestID — paired with checkoutRequestId.
-     * e.g. "29115-34620561-1"
-     */
     @Column(name = "merchant_request_id", length = 100)
     private String merchantRequestId;
 
-    /**
-     * Safaricom transaction receipt number — only present on SUCCESS.
-     * e.g. "QHT7AN6BA2"
-     * Passed to BookingService.confirmBooking() as the paymentReference.
-     */
+    /** M-Pesa receipt (e.g. QHT7AN6BA2). Unique when present. Null if settled via reconciliation. */
     @Column(name = "mpesa_receipt_number", length = 50)
     private String mpesaReceiptNumber;
 
-    /**
-     * Safaricom result code from callback.
-     * 0 = SUCCESS, anything else = failure.
-     * Stored for debugging and customer service.
-     */
     @Column(name = "result_code")
     private Integer resultCode;
 
-    /**
-     * Safaricom result description from callback.
-     * e.g. "The service request is processed successfully."
-     */
     @Column(name = "result_description", length = 300)
     private String resultDescription;
 
-    /**
-     * Full raw JSON of the Safaricom callback body.
-     * Stored as TEXT for audit, replay, and debugging.
-     */
+    /** Evidence behind the final state: the callback JSON or the Daraja STK Query response. */
     @Column(name = "raw_callback_payload", columnDefinition = "TEXT")
     private String rawCallbackPayload;
 
-    // ── Timestamps ────────────────────────────────────────────────────────────
+    // ── Review / reconciliation ──────────────────────────────────────────────
 
-    /** When the STK push was initiated (set at creation). */
+    @Column(name = "review_reason", length = 300)
+    private String reviewReason;
+
+    @Column(name = "last_reconciled_at")
+    private OffsetDateTime lastReconciledAt;
+
+    @Column(name = "reconcile_attempts", nullable = false)
+    @Builder.Default
+    private int reconcileAttempts = 0;
+
+    // ── Timestamps ───────────────────────────────────────────────────────────
+
     @Column(name = "initiated_at", updatable = false)
     @Builder.Default
     private OffsetDateTime initiatedAt = OffsetDateTime.now();
 
-    /** When the callback was received and processed. */
     @Column(name = "completed_at")
     private OffsetDateTime completedAt;
 
-    // ── Domain methods ────────────────────────────────────────────────────────
+    // ── Guarded transitions ──────────────────────────────────────────────────
 
-    /**
-     * Mark this payment as successful.
-     * Called by PaymentService.handleMpesaCallback() on ResultCode == 0.
-     */
-    public void markSuccess(String mpesaReceiptNumber, String rawPayload) {
-        this.status              = PaymentStatus.SUCCESS;
-        this.mpesaReceiptNumber  = mpesaReceiptNumber;
-        this.rawCallbackPayload  = rawPayload;
-        this.resultCode          = 0;
-        this.resultDescription   = "Payment successful";
-        this.completedAt         = OffsetDateTime.now();
+    /** receipt may be null when Daraja confirmed success via STK Query but no callback arrived. */
+    public void markSuccess(String receipt, String evidence) {
+        if (status == PaymentStatus.SUCCESS) return; // idempotent
+        requirePending("complete");
+        this.status = PaymentStatus.SUCCESS;
+        this.mpesaReceiptNumber = receipt;
+        this.rawCallbackPayload = evidence;
+        this.resultCode = 0;
+        this.resultDescription = "Payment successful";
+        this.completedAt = OffsetDateTime.now();
     }
 
-    /**
-     * Mark this payment as failed.
-     * Called by PaymentService.handleMpesaCallback() on ResultCode != 0.
-     */
-    public void markFailed(int resultCode, String description, String rawPayload) {
-        this.status             = PaymentStatus.FAILED;
-        this.resultCode         = resultCode;
-        this.resultDescription  = description;
-        this.rawCallbackPayload = rawPayload;
-        this.completedAt        = OffsetDateTime.now();
+    public void markFailed(int code, String description, String evidence) {
+        requirePending("fail");
+        this.status = PaymentStatus.FAILED;
+        this.resultCode = code;
+        this.resultDescription = truncate(description, 300);
+        this.rawCallbackPayload = evidence;
+        this.completedAt = OffsetDateTime.now();
     }
 
-    /**
-     * Mark as cancelled — customer dismissed the STK push.
-     * ResultCode 1032 = "Request cancelled by user".
-     */
-    public void markCancelled(String rawPayload) {
-        this.status             = PaymentStatus.CANCELLED;
-        this.resultCode         = 1032;
-        this.resultDescription  = "Request cancelled by user";
-        this.rawCallbackPayload = rawPayload;
-        this.completedAt        = OffsetDateTime.now();
+    /** ResultCode 1032: request cancelled by user. */
+    public void markCancelled(String evidence) {
+        requirePending("cancel");
+        this.status = PaymentStatus.CANCELLED;
+        this.resultCode = 1032;
+        this.resultDescription = "Request cancelled by user";
+        this.rawCallbackPayload = evidence;
+        this.completedAt = OffsetDateTime.now();
     }
 
-    /**
-     * Mark as refunded — called by PaymentService.processRefund().
-     */
+    /** ResultCode 1037: the prompt timed out. */
+    public void markExpired(String description, String evidence) {
+        requirePending("expire");
+        this.status = PaymentStatus.EXPIRED;
+        this.resultCode = 1037;
+        this.resultDescription = truncate(description, 300);
+        this.rawCallbackPayload = evidence;
+        this.completedAt = OffsetDateTime.now();
+    }
+
+    /** Money may have moved but automatic settlement is unsafe: a person must look. First reason wins. */
+    public void flagForReview(String reason) {
+        if (status == PaymentStatus.REQUIRES_REVIEW) return;
+        if (status == PaymentStatus.SUCCESS || status == PaymentStatus.REFUNDED) {
+            throw new IllegalStateException("Cannot flag a " + status + " payment for review");
+        }
+        this.status = PaymentStatus.REQUIRES_REVIEW;
+        this.reviewReason = truncate(reason, 300);
+        this.completedAt = OffsetDateTime.now();
+    }
+
+    /** Only after the money has really been returned (this class does not move money). */
     public void markRefunded() {
+        if (status != PaymentStatus.SUCCESS) {
+            throw new IllegalStateException("Only a SUCCESS payment can be refunded. Current: " + status);
+        }
         this.status = PaymentStatus.REFUNDED;
         this.completedAt = OffsetDateTime.now();
+    }
+
+    private void requirePending(String action) {
+        if (status != PaymentStatus.PENDING) {
+            throw new IllegalStateException("Cannot " + action + " a payment in status " + status);
+        }
+    }
+
+    private static String truncate(String s, int max) {
+        return s == null || s.length() <= max ? s : s.substring(0, max);
     }
 }

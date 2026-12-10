@@ -1,93 +1,76 @@
 package com.techStack.authSys.payment.controller;
 
-import com.techStack.authSys.payment.dto.request.MpesaCallbackRequest;
-import com.techStack.authSys.payment.service.PaymentService;
+import com.techStack.authSys.payment.config.MpesaConfig;
+import com.techStack.authSys.payment.service.MpesaCallbackInboxService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.*;
 import reactor.core.publisher.Mono;
 
-import java.util.HashMap;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.Map;
 
 /**
- * MpesaCallbackController — /api/payments/mpesa/callback
+ * Receives Safaricom's STK result at /api/payments/mpesa/callback/{secret}.
  *
- * Receives the async STK push result from Safaricom.
+ * Daraja callbacks are unsigned, so three layers protect this endpoint:
+ *   1. an unguessable secret in the URL (register the full URL with Daraja as the callback URL),
+ *   2. an IP allowlist for Safaricom ranges at the reverse proxy,
+ *   3. most important: the body is only a HINT. It is stored in the inbox and the money is
+ *      settled only after Daraja itself confirms the result through STK Query.
  *
- * Security:
- *   - NO authentication — Safaricom cannot send auth headers.
- *   - This URL must be whitelisted to Safaricom IPs only at the reverse proxy:
- *       Safaricom IP ranges: 196.201.214.0/24, 196.201.213.0/24
- *   - This controller must be excluded from your Spring Security auth filter.
- *     Add the path to your SecurityConfig permit list:
- *       .requestMatchers("/api/payments/mpesa/callback").permitAll()
- *
- * CRITICAL:
- *   Always return HTTP 200 regardless of processing outcome.
- *   Non-200 responses cause Safaricom to retry the callback repeatedly.
- *   All errors are handled internally in PaymentService.handleMpesaCallback().
- *
- * Kept as a separate controller (not in PaymentController) so that:
- *   1. Security configuration can target exactly "/api/payments/mpesa/callback"
- *   2. IP whitelisting at Nginx/load balancer level is clear and auditable
- *   3. The no-auth surface area is minimal and visible
+ * We acknowledge with 200 only after the payload is durably stored; if storing fails we answer 503.
  */
 @Slf4j
 @RestController
 @RequestMapping("/api/payments/mpesa")
 @RequiredArgsConstructor
-@Tag(name = "M-Pesa Callback", description = "Safaricom STK push callback receiver — no auth")
+@ConditionalOnProperty(name = "payments.mpesa.enabled", havingValue = "true")
+@Tag(name = "M-Pesa Callback", description = "Safaricom STK callback receiver, no user auth")
 public class MpesaCallbackController {
 
-    private final PaymentService paymentService;
+    private static final int MAX_BODY_CHARS = 20_000;
+    private static final Map<String, Object> ACK = Map.of("ResultCode", 0, "ResultDesc", "Accepted");
 
-    /**
-     * Safaricom posts the STK push result here asynchronously after the customer
-     * confirms or dismisses the payment prompt on their phone.
-     *
-     * Processing is delegated entirely to PaymentService.handleMpesaCallback().
-     * This controller ALWAYS returns 200 { "ResultCode": 0, "ResultDesc": "Accepted" }
-     * to prevent Safaricom retries.
-     */
-    @PostMapping("/callback")
-    @Operation(
-        summary = "M-Pesa STK push callback — called by Safaricom, not by clients",
-        description = "No authentication required. Must be IP-whitelisted to Safaricom ranges at reverse proxy."
-    )
+    private final MpesaCallbackInboxService inboxService;
+    private final MpesaConfig mpesaConfig;
+
+    @PostMapping("/callback/{secret}")
+    @Operation(summary = "M-Pesa STK callback, called by Safaricom only")
     public Mono<ResponseEntity<Map<String, Object>>> handleCallback(
-            @RequestBody MpesaCallbackRequest callbackRequest) {
+            @PathVariable String secret,
+            @RequestBody String rawBody) {
 
-        // Log receipt immediately before any processing
-        if (callbackRequest.getStkCallback() != null) {
-            log.info("📲 M-Pesa callback received: checkoutRequestId={} resultCode={}",
-                callbackRequest.getStkCallback().getCheckoutRequestId(),
-                callbackRequest.getStkCallback().getResultCode());
-        } else {
-            log.warn("📲 M-Pesa callback received with null stkCallback body");
+        String expected = mpesaConfig.getCallbackSecret();
+        if (expected == null || expected.isBlank()) {
+            log.error("payments.mpesa.callback-secret is not configured; refusing M-Pesa callbacks");
+            return respond(HttpStatus.SERVICE_UNAVAILABLE);
+        }
+        if (!MessageDigest.isEqual(
+                secret.getBytes(StandardCharsets.UTF_8), expected.getBytes(StandardCharsets.UTF_8))) {
+            log.warn("M-Pesa callback rejected: wrong secret");
+            return respond(HttpStatus.NOT_FOUND);
+        }
+        if (rawBody == null || rawBody.isBlank() || rawBody.length() > MAX_BODY_CHARS) {
+            log.warn("M-Pesa callback rejected: empty or oversized body");
+            return respond(HttpStatus.BAD_REQUEST);
         }
 
-        // Process async — don't let errors propagate to Safaricom
-        //Map<String, Object> response = new HashMap<>();
-        //response.put("ResultCode", 0);
-        //response.put("ResultDesc", "Accepted");
-
-        return paymentService.handleMpesaCallback(callbackRequest)
-                .thenReturn(ResponseEntity.ok(MPESA_ACK))
+        return inboxService.store(rawBody)
+                .thenReturn(ResponseEntity.ok(ACK))
                 .onErrorResume(e -> {
-                    log.error("Unhandled error in callback endpoint", e);
-                    return Mono.just(ResponseEntity.ok(MPESA_ACK));
+                    log.error("Could not persist M-Pesa callback", e);
+                    return respond(HttpStatus.SERVICE_UNAVAILABLE);
                 });
     }
-    private static final Map<String, Object> MPESA_ACK =
-            Map.of(
-                    "ResultCode", 0,
-                    "ResultDesc", "Accepted"
-            );
+
+    private static Mono<ResponseEntity<Map<String, Object>>> respond(HttpStatus status) {
+        return Mono.just(ResponseEntity.status(status).build());
+    }
 }

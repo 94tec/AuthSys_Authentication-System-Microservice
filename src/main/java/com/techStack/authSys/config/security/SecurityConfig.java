@@ -125,6 +125,20 @@ public class SecurityConfig {
                         .pathMatchers("/api/me/**").authenticated()
                         .pathMatchers(HttpMethod.POST, "/api/tours/*/enquiries").authenticated()
 
+                        // Safaricom calls this with no token. Protect it by verification, not by login.
+                        .pathMatchers(HttpMethod.POST, "/api/payments/mpesa/callback/**").permitAll()
+
+                        // customer payment flow
+                        .pathMatchers(HttpMethod.POST, "/api/payments/mpesa/stk-push").authenticated()
+                        .pathMatchers(HttpMethod.GET, "/api/payments/*/status", "/api/payments/my/**").authenticated()
+
+                        // everything else under payments and revenue: staff only
+                        .pathMatchers("/api/payments/**", "/api/revenue/**").hasAnyRole("SUPER_ADMIN", "ADMIN")
+
+                        .pathMatchers(HttpMethod.POST, "/api/payments/mpesa/callback/*").permitAll()
+                        .pathMatchers(HttpMethod.POST, "/api/payments/mpesa/stk-push").hasRole("USER")
+                        .pathMatchers(HttpMethod.GET, "/api/payments/*/status", "/api/payments/me").hasRole("USER")
+
                         // everything else: staff only
                         .anyExchange().hasAnyRole("SUPER_ADMIN", "ADMIN", "MANAGER", "OPERATOR")
                 )
