@@ -13,6 +13,9 @@ import org.springframework.context.annotation.FilterType;
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 import org.springframework.scheduling.annotation.EnableAsync;
 
+import com.techStack.authSys.payment.config.CompanyPaymentDetails;
+import com.techStack.authSys.payment.config.CompanyProfile;
+
 import java.time.Clock;
 
 @SpringBootApplication
@@ -32,7 +35,7 @@ import java.time.Clock;
 		)
 )
 @ConfigurationPropertiesScan("com.techStack.authSys.config")
-@EnableConfigurationProperties({AppConfigProperties.class, JwtConfig.class})
+@EnableConfigurationProperties({AppConfigProperties.class, JwtConfig.class, CompanyPaymentDetails.class, CompanyProfile.class})
 @EnableAsync
 @EnableCaching
 public class AuthSysApplication {

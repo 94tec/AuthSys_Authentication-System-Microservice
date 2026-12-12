@@ -36,6 +36,8 @@ authorization:
           description: View all bookings
         - action: update
           description: Modify booking
+        - action: update_own
+          description: Update own booking
         - action: confirm
           description: Confirm booking
         - action: cancel_own

@@ -36,8 +36,7 @@ public class AdminPaymentController {
             @RequestParam(defaultValue = "50") int size) {
         return paymentSubmissionService.listByView(view, PageRequest.of(page, Math.min(size, 100)));
     }
-
-    @GetMapping                       // class-level stays for listing
+    // class-level stays for listing
     @PostMapping("/{id}/verify")
     @PreAuthorize("hasAnyRole('ADMIN','SUPER_ADMIN')")
     public Mono<PaymentSubmissionResponse> verify(
