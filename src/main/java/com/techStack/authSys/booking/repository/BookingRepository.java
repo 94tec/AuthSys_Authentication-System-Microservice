@@ -191,4 +191,18 @@ public interface BookingRepository extends JpaRepository<Booking, UUID> {
     long countCompletedBookings(@Param("from") Instant from, @Param("to") Instant to);
 
     Optional<Booking> findByBookingReferenceAndDeletedFalse(String bookingReference);
+
+    interface OutstandingByCurrency { String getCurrency(); BigDecimal getTotal(); long getBookings(); }
+
+    @Query("""
+    select b.currency as currency, coalesce(sum(b.balanceAmount), 0) as total, count(b) as bookings
+    from Booking b
+    where b.deleted = false
+      and b.status in (com.techStack.authSys.booking.models.BookingStatus.PENDING_PAYMENT,
+                       com.techStack.authSys.booking.models.BookingStatus.CONFIRMED)
+      and b.balanceAmount > 0
+    group by b.currency
+    """)
+    List<OutstandingByCurrency> outstandingByCurrency();
+
 }

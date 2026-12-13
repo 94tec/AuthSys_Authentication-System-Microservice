@@ -136,4 +136,6 @@ public interface TourEnquiryRepository extends JpaRepository<TourEnquiry, UUID> 
     where e.deleted = false and e.createdDate between :from and :to
     """)
     long countCreatedBetween(@Param("from") Instant from, @Param("to") Instant to);
+
+    long countByStatusAndDeletedFalse(TourEnquiryStatus status);
 }

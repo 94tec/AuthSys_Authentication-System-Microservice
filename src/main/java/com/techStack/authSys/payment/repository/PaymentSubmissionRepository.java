@@ -3,6 +3,7 @@ package com.techStack.authSys.payment.repository;
 import com.techStack.authSys.payment.models.PaymentChannel;
 import com.techStack.authSys.payment.models.PaymentSubmission;
 import com.techStack.authSys.payment.models.PaymentSubmissionStatus;
+import com.techStack.authSys.tour.models.TourCurrency;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -10,6 +11,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -86,4 +88,26 @@ public interface PaymentSubmissionRepository extends JpaRepository<PaymentSubmis
         order by s.verifiedAt asc
         """)
     List<PaymentSubmission> findVerifiedUnlinkedByQuoteId(@Param("quoteId") UUID quoteId);
+
+    interface RevenueByCurrency { TourCurrency getCurrency(); BigDecimal getTotal(); long getPayments(); }
+
+    interface VerifiedByCurrency {
+        TourCurrency getCurrency();
+        BigDecimal getTotal();
+        long getPayments();
+    }
+
+    @Query("""
+    select s.quote.currency as currency,
+           coalesce(sum(s.verifiedAmount), 0) as total,
+           count(s) as payments
+    from PaymentSubmission s
+    where s.status = com.techStack.authSys.payment.models.PaymentSubmissionStatus.VERIFIED
+      and s.verifiedAt between :from and :to
+    group by s.quote.currency
+    """)
+    List<VerifiedByCurrency> sumVerifiedByCurrency(@Param("from") Instant from,
+                                                   @Param("to") Instant to);
+
+    long countByStatus(PaymentSubmissionStatus status);
 }
