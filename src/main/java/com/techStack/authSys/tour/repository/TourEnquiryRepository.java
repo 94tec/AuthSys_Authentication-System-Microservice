@@ -51,6 +51,8 @@ public interface TourEnquiryRepository extends JpaRepository<TourEnquiry, UUID> 
 
     boolean existsByTourIdAndUserIdAndCreatedDateAfter(UUID tourId, String userId, Instant since);
 
+    long countByUserIdAndCreatedDateAfter(String userId, Instant after);
+
     // ── Admin filtered search ──────────────────────────────
     @Query(value = """
     select e from TourEnquiry e

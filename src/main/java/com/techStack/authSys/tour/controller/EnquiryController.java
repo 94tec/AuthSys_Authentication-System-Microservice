@@ -1,14 +1,14 @@
 package com.techStack.authSys.tour.controller;
 
 import com.techStack.authSys.auth.context.CustomUserDetails;
-import com.techStack.authSys.payment.dto.response.PaymentSubmissionResponse;
-import com.techStack.authSys.tour.dto.request.CreateEnquiryRequest;
 import com.techStack.authSys.payment.dto.request.SubmitPaymentRequest;
+import com.techStack.authSys.payment.dto.response.PaymentSubmissionResponse;
+import com.techStack.authSys.payment.service.PaymentSubmissionService;
+import com.techStack.authSys.tour.dto.request.CreateEnquiryRequest;
 import com.techStack.authSys.tour.dto.response.*;
 import com.techStack.authSys.tour.models.TourEnquiryStatus;
 import com.techStack.authSys.tour.services.EnquiryLifecycleService;
 import com.techStack.authSys.tour.services.EnquiryQuoteService;
-import com.techStack.authSys.payment.service.PaymentSubmissionService;
 import com.techStack.authSys.tour.services.TourEnquiryService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.AssertTrue;
@@ -31,6 +31,10 @@ import java.util.UUID;
 /**
  * Enquiry endpoints used by customers (and the staff list-by-tour view).
  * Admin-only enquiry management stays in AdminEnquiryController under /api/admin/enquiries.
+ *
+ * Every /me/** method resolves the owner from the authenticated principal. An id
+ * from the URL is never trusted on its own; the services return 404 for a record
+ * that belongs to someone else.
  */
 @Slf4j
 @RestController
@@ -61,7 +65,8 @@ public class EnquiryController {
             @PathVariable UUID tourId,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
-        return tourEnquiryService.listForTour(tourId, PageRequest.of(page, Math.min(size, 100)))
+        return tourEnquiryService.listForTour(tourId,
+                        PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 100)))
                 .map(ResponseEntity::ok);
     }
 
@@ -73,7 +78,8 @@ public class EnquiryController {
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size,
             @AuthenticationPrincipal CustomUserDetails user) {
-        return lifecycleService.myEnquiries(user.getUserId(), status, PageRequest.of(page, Math.min(size, 50)));
+        return lifecycleService.myEnquiries(user.getUserId(), status,
+                PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 50)));
     }
 
     @GetMapping("/me/enquiries/{id}")
@@ -113,12 +119,14 @@ public class EnquiryController {
     public Mono<ResponseEntity<byte[]>> downloadMyQuotePdf(
             @PathVariable UUID enquiryId, @PathVariable UUID quoteId,
             @AuthenticationPrincipal CustomUserDetails user) {
-        log.info("PDF download hit: enquiry={}, quote={}", enquiryId, quoteId);
+        log.info("Quote PDF requested: enquiry={}, quote={}", enquiryId, quoteId);
         return quoteService.generateQuotePdf(enquiryId, quoteId, user.getUserId(), false)
-                .doOnError(e -> log.error("PDF download failed for quote {}", quoteId, e))
+                .doOnError(e -> log.error("Quote PDF failed for quote {}", quoteId, e))
                 .map(bytes -> ResponseEntity.ok()
                         .contentType(MediaType.APPLICATION_PDF)
                         .header(HttpHeaders.CONTENT_DISPOSITION, "inline; filename=\"quote-" + quoteId + ".pdf\"")
+                        .header(HttpHeaders.CACHE_CONTROL, "no-store")
+                        .header("X-Content-Type-Options", "nosniff")
                         .body(bytes));
     }
 }

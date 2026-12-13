@@ -1,6 +1,7 @@
 package com.techStack.authSys.tour.controller;
 
 import com.techStack.authSys.auth.context.CustomUserDetails;
+import com.techStack.authSys.common.exception.CustomException;
 import com.techStack.authSys.tour.dto.request.*;
 import com.techStack.authSys.tour.dto.response.*;
 import com.techStack.authSys.tour.models.TourEnquiryStatus;
@@ -27,6 +28,8 @@ import java.util.UUID;
 @PreAuthorize("hasAnyRole('ADMIN','SUPER_ADMIN','MANAGER','OPERATOR')")
 public class AdminEnquiryController {
 
+    private static final int MAX_NOTE_LENGTH = 2000;
+
     private final EnquiryLifecycleService lifecycleService;
     private final EnquiryQuoteService quoteService;
 
@@ -39,7 +42,7 @@ public class AdminEnquiryController {
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
         return lifecycleService.search(status, assignedTo, tourId, search,
-                PageRequest.of(page, Math.min(size, 100)));
+                PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 100)));
     }
 
     @GetMapping("/{id}")
@@ -56,6 +59,14 @@ public class AdminEnquiryController {
     public Mono<EnquiryDetailResponse> updateStatus(
             @PathVariable UUID id, @Valid @RequestBody UpdateEnquiryStatusRequest req,
             @AuthenticationPrincipal CustomUserDetails user) {
+
+        // ACCEPTED and CONVERTED are set by the system (quote accepted / booking created
+        // from a verified payment). Allowing them here would let anyone mark a deal won
+        // without a quote, payment or booking, and would trigger customer emails.
+        if (req.status() == TourEnquiryStatus.ACCEPTED || req.status() == TourEnquiryStatus.CONVERTED) {
+            return Mono.error(new CustomException(HttpStatus.BAD_REQUEST,
+                    "This status is set automatically when the quote is accepted and payment is verified."));
+        }
         return lifecycleService.updateStatus(id, user.getUserId(), req);
     }
 
@@ -72,7 +83,12 @@ public class AdminEnquiryController {
     public Mono<ResponseEntity<Void>> addNote(
             @PathVariable UUID id, @RequestBody String note,
             @AuthenticationPrincipal CustomUserDetails user) {
-        return lifecycleService.addNote(id, user.getUserId(), note)
+
+        if (note == null || note.isBlank() || note.length() > MAX_NOTE_LENGTH) {
+            return Mono.error(new CustomException(HttpStatus.BAD_REQUEST,
+                    "A note must be between 1 and " + MAX_NOTE_LENGTH + " characters."));
+        }
+        return lifecycleService.addNote(id, user.getUserId(), note.trim())
                 .thenReturn(ResponseEntity.status(HttpStatus.CREATED).build());
     }
 
@@ -84,13 +100,15 @@ public class AdminEnquiryController {
                 .map(bytes -> ResponseEntity.ok()
                         .contentType(MediaType.APPLICATION_PDF)
                         .header(HttpHeaders.CONTENT_DISPOSITION, "inline; filename=\"quote-" + quoteId + ".pdf\"")
+                        // Financial documents must not sit in browser or proxy caches.
+                        .header(HttpHeaders.CACHE_CONTROL, "no-store")
+                        .header("X-Content-Type-Options", "nosniff")
                         .body(bytes));
     }
 
     // ── Quotes ──────────────────────────────────────────────
 
     @PostMapping("/{id}/quotes")
-    @PreAuthorize("hasAnyRole('ADMIN','SUPER_ADMIN','MANAGER','OPERATOR')")
     public Mono<ResponseEntity<QuoteResponse>> createQuote(
             @PathVariable UUID id, @Valid @RequestBody CreateQuoteRequest req,
             @AuthenticationPrincipal CustomUserDetails user) {
@@ -110,21 +128,23 @@ public class AdminEnquiryController {
     @GetMapping("/queue/unassigned")
     public Mono<Page<EnquirySummaryResponse>> unassigned(
             @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "20") int size) {
-        return lifecycleService.unassignedQueue(PageRequest.of(page, Math.min(size, 100)));
+        return lifecycleService.unassignedQueue(
+                PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 100)));
     }
 
     @GetMapping("/queue/overdue-followup")
     public Mono<Page<EnquirySummaryResponse>> overdueFollowUp(
             @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "20") int size) {
-        return lifecycleService.overdueFollowUpQueue(PageRequest.of(page, Math.min(size, 100)));
+        return lifecycleService.overdueFollowUpQueue(
+                PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 100)));
     }
 
     @GetMapping("/queue/departures-upcoming")
     public Mono<Page<EnquirySummaryResponse>> upcomingDepartures(
             @RequestParam(defaultValue = "14") int days,
             @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "20") int size) {
-        return lifecycleService.upcomingDeparturesQueue(days, PageRequest.of(page, Math.min(size, 100)));
+        return lifecycleService.upcomingDeparturesQueue(
+                Math.min(Math.max(days, 1), 120),
+                PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 100)));
     }
-
-
 }
