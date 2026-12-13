@@ -2,9 +2,11 @@ package com.techStack.authSys.tour.repository;
 
 import com.techStack.authSys.tour.models.TourEnquiry;
 import com.techStack.authSys.tour.models.TourEnquiryStatus;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -122,6 +124,10 @@ public interface TourEnquiryRepository extends JpaRepository<TourEnquiry, UUID> 
       and q.createdDate between :from and :to
     """)
     BigDecimal getExpectedRevenue(@Param("from") Instant from, @Param("to") Instant to);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select e from TourEnquiry e where e.id = :id and e.deleted = false")
+    Optional<TourEnquiry> findByIdForUpdate(@Param("id") UUID id);
 
     @Query("""
     select count(e) from TourEnquiry e
