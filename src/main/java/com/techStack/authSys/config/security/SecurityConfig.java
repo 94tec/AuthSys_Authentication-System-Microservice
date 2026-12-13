@@ -48,6 +48,8 @@ public class SecurityConfig {
     private final Environment environment;
     private final Clock clock;
 
+    private static final String[] SIGNED_IN = {"USER", "MANAGER", "OPERATOR", "ADMIN", "SUPER_ADMIN"};
+
     @Value("${app.cors.allowed-origins}")
     private String allowedOrigins;
 
@@ -82,6 +84,14 @@ public class SecurityConfig {
                 .cors(cors -> cors.configurationSource(corsConfigurationSource()))
                 .httpBasic(ServerHttpSecurity.HttpBasicSpec::disable)
                 .formLogin(ServerHttpSecurity.FormLoginSpec::disable)
+                // Replace your whole .authorizeExchange(...) block with this.
+// Spring Security uses the FIRST matching rule, so order matters:
+// specific rules first, broad staff rules (/api/admin/**, /api/payments/**) after them.
+//
+// Declare once, near the top of the class:
+//     private static final String[] SIGNED_IN =
+//             {"USER", "MANAGER", "OPERATOR", "ADMIN", "SUPER_ADMIN"};
+
                 .authorizeExchange(exchange -> exchange
                         .pathMatchers(HttpMethod.OPTIONS, "/**").permitAll()
 
@@ -89,10 +99,10 @@ public class SecurityConfig {
                         .pathMatchers("/actuator/health", "/actuator/health/**").permitAll()
                         .pathMatchers("/actuator/**").hasRole("SUPER_ADMIN")
 
-                        .pathMatchers("/swagger-ui.html", "/swagger-ui/**", "/v3/api-docs/**", "/webjars/**").permitAll() // consider removing in prod
+                        .pathMatchers("/swagger-ui.html", "/swagger-ui/**", "/v3/api-docs/**", "/webjars/**").permitAll() // remove in prod
                         .pathMatchers("/favicon.ico", "/static/**", "/css/**", "/js/**", "/images/**").permitAll()
 
-                        // public auth
+                        // ── public auth ────────────────────────────────────────────────
                         .pathMatchers(
                                 "/api/auth/login", "/api/auth/register", "/api/auth/verify-email",
                                 "/api/auth/resend-verification", "/api/auth/check-email", "/api/auth/logout",
@@ -102,44 +112,54 @@ public class SecurityConfig {
                         ).permitAll()
                         .pathMatchers(HttpMethod.POST, "/api/auth/sso/handoff-code").authenticated()
 
-                        // most restrictive first
+                        // ── Safaricom callback: no token. Protected by the secret path segment
+                        //    plus verification against Daraja, not by login. Must sit ABOVE /api/payments/**.
+                        .pathMatchers(HttpMethod.POST, "/api/payments/mpesa/callback/**").permitAll()
+
+                        // ── public catalogue and the customer's own data ───────────────
+                        .pathMatchers(HttpMethod.GET, "/api/tours/admin/**").hasAnyRole("SUPER_ADMIN", "ADMIN", "MANAGER", "OPERATOR")
+                        .pathMatchers(HttpMethod.GET, "/api/tours/*/enquiries").hasAnyRole("SUPER_ADMIN", "ADMIN", "MANAGER", "OPERATOR")
+                        .pathMatchers(HttpMethod.GET, "/api/tours", "/api/tours/**").permitAll()
+                        .pathMatchers(HttpMethod.POST, "/api/tours/*/enquiries").authenticated()
+
+                        // customer portal: enquiries, quotes, payment claims, payment details (/api/me/**)
+                        .pathMatchers("/api/me/**").hasAnyRole(SIGNED_IN)
+
+                        // customer bookings (the rule that was missing: "My bookings" 403)
+                        .pathMatchers(HttpMethod.GET, "/api/bookings/me", "/api/bookings/me/**").hasAnyRole(SIGNED_IN)
+
+                        // customer M-Pesa flow (only registered when payments.mpesa.enabled=true)
+                        .pathMatchers(HttpMethod.POST, "/api/payments/mpesa/stk-push").hasAnyRole(SIGNED_IN)
+                        .pathMatchers(HttpMethod.GET,
+                                "/api/payments/*/status", "/api/payments/me", "/api/payments/my", "/api/payments/my/**")
+                        .hasAnyRole(SIGNED_IN)
+
+                        // profile and account
+                        .pathMatchers("/api/users/**", "/api/user/profile/**").hasAnyRole(SIGNED_IN)
+
+                        // ── staff: most restrictive first ──────────────────────────────
                         .pathMatchers("/api/super-admin/**", "/api/admin/security/**",
                                 "/api/admin/database/**", "/api/admin/disaster-recovery/**").hasRole("SUPER_ADMIN")
                         .pathMatchers("/api/admin/bootstrap/**", "/api/admin/system/**",
                                 "/api/admin/audit-logs/**", "/api/admin/access/**").hasAnyRole("SUPER_ADMIN", "ADMIN")
 
-                        .pathMatchers(HttpMethod.GET, "/api/tours/admin/**").hasAnyRole("SUPER_ADMIN", "ADMIN", "MANAGER", "OPERATOR")
-                        .pathMatchers(HttpMethod.GET, "/api/tours/*/enquiries").hasAnyRole("SUPER_ADMIN", "ADMIN", "MANAGER", "OPERATOR")
-                        .pathMatchers(HttpMethod.GET, "/api/tours", "/api/tours/**").permitAll()
+                        // enquiry queue is worked by more than ADMIN: must precede /api/admin/**
+                        .pathMatchers("/api/admin/enquiries/**").hasAnyRole("SUPER_ADMIN", "ADMIN", "MANAGER", "OPERATOR")
+
+                        // money-moving booking actions: ADMIN only until these endpoints are removed
+                        .pathMatchers(HttpMethod.POST, "/api/bookings/*/payments", "/api/bookings/*/confirm")
+                        .hasAnyRole("SUPER_ADMIN", "ADMIN")
+
                         .pathMatchers(HttpMethod.POST, "/api/tours").hasAnyRole("SUPER_ADMIN", "ADMIN", "MANAGER")
                         .pathMatchers(HttpMethod.PUT, "/api/tours/**").hasAnyRole("SUPER_ADMIN", "ADMIN", "MANAGER")
                         .pathMatchers(HttpMethod.DELETE, "/api/tours/**").hasAnyRole("SUPER_ADMIN", "ADMIN")
 
+                        // everything else under these prefixes: admin only (payment verification lives here)
                         .pathMatchers("/api/tokens/**", "/api/logs/**", "/api/admin/**",
                                 "/api/payments/**", "/api/revenue/**").hasAnyRole("SUPER_ADMIN", "ADMIN")
                         .pathMatchers("/api/manager/**").hasAnyRole("SUPER_ADMIN", "ADMIN", "MANAGER")
 
-                        // customer-facing
-                        .pathMatchers("/api/users/**", "/api/user/profile/**").hasAnyRole("SUPER_ADMIN", "ADMIN", "MANAGER", "OPERATOR", "USER")
-                        .pathMatchers(HttpMethod.POST, "/api/enquiries", "/api/bookings/my/**").hasRole("USER")
-                        .pathMatchers("/api/me/**").authenticated()
-                        .pathMatchers(HttpMethod.POST, "/api/tours/*/enquiries").authenticated()
-
-                        // Safaricom calls this with no token. Protect it by verification, not by login.
-                        .pathMatchers(HttpMethod.POST, "/api/payments/mpesa/callback/**").permitAll()
-
-                        // customer payment flow
-                        .pathMatchers(HttpMethod.POST, "/api/payments/mpesa/stk-push").authenticated()
-                        .pathMatchers(HttpMethod.GET, "/api/payments/*/status", "/api/payments/my/**").authenticated()
-
-                        // everything else under payments and revenue: staff only
-                        .pathMatchers("/api/payments/**", "/api/revenue/**").hasAnyRole("SUPER_ADMIN", "ADMIN")
-
-                        .pathMatchers(HttpMethod.POST, "/api/payments/mpesa/callback/*").permitAll()
-                        .pathMatchers(HttpMethod.POST, "/api/payments/mpesa/stk-push").hasRole("USER")
-                        .pathMatchers(HttpMethod.GET, "/api/payments/*/status", "/api/payments/me").hasRole("USER")
-
-                        // everything else: staff only
+                        // everything not listed: staff only (so a missing customer rule shows up as a 403)
                         .anyExchange().hasAnyRole("SUPER_ADMIN", "ADMIN", "MANAGER", "OPERATOR")
                 )
                 .exceptionHandling(handling -> handling
