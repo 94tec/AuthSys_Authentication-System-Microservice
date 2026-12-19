@@ -62,8 +62,7 @@ public class PaymentController {
             @Valid @RequestBody StkPushRequest request,
             @AuthenticationPrincipal CustomUserDetails user) {
 
-        log.info("STK push request: bookingId={} phone={} customerId={}",
-            request.bookingId(), request.phoneNumber(), user.getUserId());
+        log.info("STK push request: bookingId={} customerId={}", request.bookingId(), user.getUserId());
 
         return paymentService.initiateMpesaPayment(request, user.getUserId());
     }

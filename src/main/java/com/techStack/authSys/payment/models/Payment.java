@@ -2,6 +2,7 @@ package com.techStack.authSys.payment.models;
 
 import com.techStack.authSys.booking.models.Booking;
 import com.techStack.authSys.common.models.BaseEntity;
+import com.techStack.authSys.tour.models.EnquiryQuote;
 import jakarta.persistence.*;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.NotBlank;
@@ -23,11 +24,12 @@ import java.time.OffsetDateTime;
 @Table(
         name = "payments",
         indexes = {
-                @Index(name = "idx_payment_booking",          columnList = "booking_id"),
-                @Index(name = "idx_payment_status",           columnList = "status"),
+                @Index(name = "idx_payment_booking", columnList = "booking_id"),
+                @Index(name = "idx_payment_quote", columnList = "quote_id"),
+                @Index(name = "idx_payment_status", columnList = "status"),
                 @Index(name = "idx_payment_checkout_request", columnList = "checkout_request_id"),
-                @Index(name = "idx_payment_mpesa_receipt",    columnList = "mpesa_receipt_number"),
-                @Index(name = "idx_payment_customer",         columnList = "customer_id")
+                @Index(name = "idx_payment_mpesa_receipt", columnList = "mpesa_receipt_number"),
+                @Index(name = "idx_payment_customer", columnList = "customer_id")
         }
 )
 @Getter
@@ -37,10 +39,21 @@ import java.time.OffsetDateTime;
 @Builder
 public class Payment extends BaseEntity {
 
-    @NotNull
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "booking_id", nullable = false, updatable = false)
+    /**
+     * Booking payment target.
+     * Null when the payment is made against an accepted quote.
+     */
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "booking_id", updatable = false)
     private Booking booking;
+
+    /**
+     * Quote payment target.
+     * Null when the payment is made against an existing booking.
+     */
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "quote_id", updatable = false)
+    private EnquiryQuote quote;
 
     /** Denormalised Firebase UID of the paying customer. */
     @NotBlank
@@ -186,5 +199,17 @@ public class Payment extends BaseEntity {
 
     private static String truncate(String s, int max) {
         return s == null || s.length() <= max ? s : s.substring(0, max);
+    }
+    @PrePersist
+    @PreUpdate
+    private void validatePaymentTarget() {
+        boolean hasBooking = booking != null;
+        boolean hasQuote = quote != null;
+
+        if (hasBooking == hasQuote) {
+            throw new IllegalStateException(
+                    "A payment must be linked to exactly one booking or quote."
+            );
+        }
     }
 }

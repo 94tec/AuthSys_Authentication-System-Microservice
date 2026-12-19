@@ -13,6 +13,7 @@ public record StkPushRequest(
 
         @NotNull(message = "Booking ID is required")
         UUID bookingId,
+        UUID quoteId,
 
         @NotNull(message = "Payment amount is required")
         @Positive(message = "Payment amount must be greater than zero")

@@ -2,6 +2,7 @@ package com.techStack.authSys.payment.repository;
 
 import com.techStack.authSys.payment.models.Payment;
 import com.techStack.authSys.payment.models.PaymentStatus;
+import com.techStack.authSys.payment.models.PaymentSubmissionStatus;
 import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
@@ -121,4 +122,9 @@ public interface PaymentRepository extends JpaRepository<Payment, UUID> {
 
     List<Payment> findTop50ByStatusAndInitiatedAtBeforeOrderByInitiatedAtAsc(
             PaymentStatus status, OffsetDateTime cutoff);
+
+    /** Attempts started since a point in time; used to rate-limit prompts per booking. */
+    long countByBookingIdAndInitiatedAtAfter(UUID bookingId, OffsetDateTime since);
+
+    boolean existsByQuoteIdAndStatus(UUID quoteId, PaymentStatus status);
 }

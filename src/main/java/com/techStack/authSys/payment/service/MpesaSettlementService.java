@@ -82,15 +82,25 @@ public class MpesaSettlementService {
             if (b == null) {
                 return review(p, "Booking was cancelled or removed; customer was charged", evidence);
             }
-            if (b.getStatus() == BookingStatus.CANCELLED || b.getStatus() == BookingStatus.NO_SHOW
-                    || b.getStatus() == BookingStatus.COMPLETED) {
-                return review(p, "Booking is " + b.getStatus()
-                        + "; money received needs manual handling or a refund", evidence);
-            }
+
             if (b.getBalanceAmount() == null || p.getAmount().compareTo(b.getBalanceAmount()) > 0) {
                 return review(p, "Amount exceeds the booking's outstanding balance of "
                         + b.getBalanceAmount(), evidence);
             }
+
+            if (b.getStatus() == BookingStatus.CANCELLED || b.getStatus() == BookingStatus.NO_SHOW
+                    || b.getStatus() == BookingStatus.COMPLETED || b.getStatus() == BookingStatus.EXPIRED) {
+                return review(p, "Booking is " + b.getStatus()
+                        + "; money received needs manual handling or a refund", evidence);
+            }
+
+            // M-Pesa transactions are KES-only.
+            // Never settle a KES charge against a booking priced in another currency.
+            if (!"KES".equalsIgnoreCase(b.getCurrency())) {
+                return review(p, "Booking is priced in " + b.getCurrency()
+                        + " but the M-Pesa charge was in KES", evidence);
+            }
+
 
             try {
                 b.recordPayment(p.getAmount(), cleanReceipt != null ? cleanReceipt : p.getCheckoutRequestId());

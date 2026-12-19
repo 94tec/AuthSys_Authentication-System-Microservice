@@ -2,7 +2,9 @@ package com.techStack.authSys.tour.repository;
 
 import com.techStack.authSys.tour.models.EnquiryQuote;
 import com.techStack.authSys.tour.models.QuoteStatus;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -41,4 +43,17 @@ public interface EnquiryQuoteRepository extends JpaRepository<EnquiryQuote, UUID
         and q.createdDate between :from and :to
         """)
     BigDecimal getOpenPipelineValue(@Param("from") Instant from, @Param("to") Instant to);
+
+
+    /**
+     * Locks an active quote while a payment attempt is created.
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+    select q from EnquiryQuote q
+    where q.id = :id
+      and q.deleted = false
+    """)
+    Optional<EnquiryQuote> findByIdForUpdate(@Param("id") UUID id);
+
 }

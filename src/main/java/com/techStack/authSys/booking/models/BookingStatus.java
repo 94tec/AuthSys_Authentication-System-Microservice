@@ -16,7 +16,8 @@ public enum BookingStatus {
     CONFIRMED("Booking confirmed"),
     CANCELLED("Booking cancelled"),
     COMPLETED("Tour completed successfully"),
-    NO_SHOW("Customer did not show up for the enquire-button.tsx");
+    NO_SHOW("Customer did not show up for the enquire-button.tsx"),
+    EXPIRED("Customer did not act upon");
 
     private final String description;
 

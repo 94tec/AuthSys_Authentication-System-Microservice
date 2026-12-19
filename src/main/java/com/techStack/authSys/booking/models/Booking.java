@@ -122,6 +122,10 @@ public class Booking extends BaseEntity {
     @Builder.Default
     private Integer numberOfChildren = 0;
 
+    /** End of the payment window while PENDING_PAYMENT. Null = no deadline (staff-created bookings). */
+    @Column(name = "hold_expires_at")
+    private Instant holdExpiresAt;
+
     /** Alias for travelerCount, matching the "totalGuests" language customers see. */
     public int getTotalGuests() {
         return travelerCount;
@@ -267,6 +271,35 @@ public class Booking extends BaseEntity {
         }
         this.status = BookingStatus.CONFIRMED;
     }
+    /** What must be paid before the booking confirms: the deposit, or the full price when no deposit applies. */
+    public BigDecimal requiredToConfirm() {
+        return depositAmount != null && depositAmount.signum() > 0 ? depositAmount : totalPrice;
+    }
+
+    /** The least a customer may pay now. Zero once the booking is confirmed. */
+    public BigDecimal minimumNextPayment() {
+        if (status != BookingStatus.PENDING_PAYMENT) return BigDecimal.ZERO;
+        return requiredToConfirm().subtract(amountPaid).max(BigDecimal.ZERO).min(balanceAmount);
+    }
+
+    public boolean isHoldExpired(Instant now) {
+        return status == BookingStatus.PENDING_PAYMENT && holdExpiresAt != null && holdExpiresAt.isBefore(now);
+    }
+
+    /**
+     * Ends a hold that ran out with nothing paid. The caller releases the availability slot
+     * (same way BookingService does for cancel). Deliberately NOT soft-deleted: the customer
+     * should still see "Hold expired" in My bookings.
+     */
+    public void expire() {
+        if (status != BookingStatus.PENDING_PAYMENT) {
+            throw new IllegalStateException("Only PENDING_PAYMENT bookings can expire. Current: " + status.name());
+        }
+        if (amountPaid.signum() > 0) {
+            throw new IllegalStateException("A booking with payments cannot expire automatically");
+        }
+        this.status = BookingStatus.EXPIRED;
+    }
 
     /**
      * Records a payment (deposit or balance) against this booking.
@@ -289,6 +322,11 @@ public class Booking extends BaseEntity {
             throw new IllegalArgumentException(
                     "Payment exceeds the outstanding balance of " + currency + " " + balanceAmount.toPlainString());
         }
+        if (status == BookingStatus.CANCELLED || status == BookingStatus.NO_SHOW
+                || status == BookingStatus.COMPLETED || status == BookingStatus.EXPIRED
+                || paymentStatus == PaymentStatus.REFUNDED) {
+            throw new IllegalStateException("Payments cannot be applied to a " + status.name().toLowerCase() + " booking");
+        }
 
         this.amountPaid = amountPaid.add(amount);
         this.balanceAmount = totalPrice.subtract(amountPaid).max(BigDecimal.ZERO);
@@ -297,8 +335,9 @@ public class Booking extends BaseEntity {
         this.paidAt = Instant.now();
 
         BigDecimal required = depositAmount != null && depositAmount.signum() > 0 ? depositAmount : totalPrice;
-        if (status == BookingStatus.PENDING_PAYMENT && amountPaid.compareTo(required) >= 0) {
+        if (status == BookingStatus.PENDING_PAYMENT && amountPaid.compareTo(requiredToConfirm()) >= 0) {
             this.status = BookingStatus.CONFIRMED;
+            this.holdExpiresAt = null;
         }
     }
 

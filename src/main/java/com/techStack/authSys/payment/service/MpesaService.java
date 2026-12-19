@@ -22,6 +22,8 @@ import java.time.format.DateTimeFormatter;
 import java.util.Base64;
 import java.util.Map;
 
+import static com.techStack.authSys.common.util.HelperUtils.maskPhone;
+
 /**
  * Safaricom Daraja integration (STK push + status query).
  *
@@ -164,16 +166,21 @@ public class MpesaService {
         return value.length() <= maxLen ? value : value.substring(0, maxLen);
     }
 
-    /** 254712345678 -> 2547*****678 : phone numbers are personal data. */
-    private static String maskPhone(String phone) {
-        if (phone == null || phone.length() < 8) return "****";
-        return phone.substring(0, 4) + "*".repeat(phone.length() - 7) + phone.substring(phone.length() - 3);
-    }
-
     /** Log only the fields needed to trace a request, not the whole response. */
     private static String summarise(Map<String, Object> resp) {
         if (resp == null) return "null";
         return "ResponseCode=" + resp.get("ResponseCode")
                 + " CheckoutRequestID=" + resp.get("CheckoutRequestID");
+    }
+
+    private Mono<Map<String, Object>> read(WebClient.ResponseSpec spec, String op) {
+        return spec
+                .onStatus(s -> s.isError(), r -> r.bodyToMono(String.class).defaultIfEmpty("")
+                        .flatMap(b -> {
+                            log.error("Daraja {} failed: HTTP {} body={}", op, r.statusCode().value(), b);
+                            return Mono.error(new IllegalStateException(
+                                    "Daraja " + op + " failed: HTTP " + r.statusCode().value()));
+                        }))
+                .bodyToMono(MAP_TYPE);
     }
 }
