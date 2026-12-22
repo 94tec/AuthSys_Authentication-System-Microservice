@@ -7,11 +7,11 @@ import java.util.UUID;
 
 /**
  * POST /api/payments/mpesa/stk-push
- * The customer chooses the amount; PaymentService re-validates it against the LOCKED booking balance.
+ * Send exactly one of bookingId (balance) or quoteId (before a booking exists).
+ * PaymentService re-validates the amount against the locked record.
  */
 public record StkPushRequest(
 
-        @NotNull(message = "Booking ID is required")
         UUID bookingId,
         UUID quoteId,
 
@@ -26,7 +26,12 @@ public record StkPushRequest(
         @Pattern(regexp = "^254[17]\\d{8}$", message = "Phone number must be in format 2547XXXXXXXX")
         String phoneNumber,
 
-        /** Shown on the prompt; max 12 chars (MpesaService truncates). Defaults to "Tour Booking". */
+        /** Shown on the prompt; max 12 chars. Defaults to "Tour Booking". */
         @Size(max = 12)
         String description
-) {}
+) {
+        @AssertTrue(message = "Send either a booking ID or a quote ID")
+        public boolean isExactlyOneTarget() {
+                return (bookingId == null) != (quoteId == null);
+        }
+}

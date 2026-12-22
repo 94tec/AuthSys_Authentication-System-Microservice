@@ -10,8 +10,10 @@ import com.techStack.authSys.payment.dto.request.SubmitPaymentRequest;
 import com.techStack.authSys.payment.dto.request.VerifyPaymentRequest;
 import com.techStack.authSys.payment.dto.response.PaymentSubmissionResponse;
 import com.techStack.authSys.payment.models.PaymentChannel;
+import com.techStack.authSys.payment.models.PaymentStatus;
 import com.techStack.authSys.payment.models.PaymentSubmission;
 import com.techStack.authSys.payment.models.PaymentSubmissionStatus;
+import com.techStack.authSys.payment.repository.PaymentRepository;
 import com.techStack.authSys.payment.repository.PaymentSubmissionRepository;
 import com.techStack.authSys.tour.models.*;
 import com.techStack.authSys.tour.notification.EnquiryNotificationService;
@@ -46,6 +48,7 @@ public class PaymentSubmissionService {
     private static final Pattern MPESA_CODE = Pattern.compile("^[A-Z0-9]{10}$");
 
     private final PaymentSubmissionRepository paymentSubmissionRepository;
+    private final PaymentRepository paymentRepository;
     private final EnquiryQuoteRepository quoteRepository;
     private final BookingRepository bookingRepository;
     private final EnquiryOwnershipGuard ownershipGuard;
@@ -94,6 +97,10 @@ public class PaymentSubmissionService {
 
                     // The same transaction code can never back two claims (rejected claims excepted,
                     // so a customer can correct a typo). A DB unique index backs this up.
+                    if (paymentRepository.existsByQuoteIdAndStatus(quote.getId(), PaymentStatus.PENDING)) {
+                        throw new CustomException(HttpStatus.CONFLICT,
+                                "An M-Pesa prompt is still open for this quote. Please wait for it to finish.");
+                    }
                     if (paymentSubmissionRepository.existsByChannelAndReferenceCodeAndStatusNot(
                             req.channel(), ref, PaymentSubmissionStatus.REJECTED)) {
                         throw new CustomException(HttpStatus.CONFLICT,

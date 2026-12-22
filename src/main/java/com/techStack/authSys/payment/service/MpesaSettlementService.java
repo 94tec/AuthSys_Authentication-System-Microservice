@@ -1,11 +1,20 @@
 package com.techStack.authSys.payment.service;
 
+import com.techStack.authSys.payment.repository.PaymentSubmissionRepository;
 import com.techStack.authSys.booking.models.Booking;
 import com.techStack.authSys.booking.models.BookingStatus;
 import com.techStack.authSys.booking.repository.BookingRepository;
 import com.techStack.authSys.payment.models.Payment;
 import com.techStack.authSys.payment.models.PaymentStatus;
 import com.techStack.authSys.payment.repository.PaymentRepository;
+import com.techStack.authSys.payment.models.PaymentChannel;
+import com.techStack.authSys.payment.models.PaymentSubmission;
+import com.techStack.authSys.payment.models.PaymentSubmissionStatus;
+import com.techStack.authSys.tour.repository.TourEnquiryRepository;
+import com.techStack.authSys.tour.models.EnquiryQuote;
+import com.techStack.authSys.tour.models.QuoteStatus;
+import com.techStack.authSys.tour.models.TourEnquiry;
+import com.techStack.authSys.tour.repository.TourEnquiryRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -15,6 +24,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 import java.util.UUID;
+import java.time.Instant;
+import java.util.Locale;
 
 /**
  * The ONLY place an M-Pesa attempt changes state. Blocking JPA, short transactions, no HTTP calls inside.
@@ -35,6 +46,8 @@ public class MpesaSettlementService {
 
     private final PaymentRepository paymentRepository;
     private final BookingRepository bookingRepository;
+    private final PaymentSubmissionRepository submissionRepository;
+    private final TourEnquiryRepository enquiryRepository;
     private final TransactionTemplate transactionTemplate;
 
     // ── Success ──────────────────────────────────────────────────────────────
@@ -75,6 +88,9 @@ public class MpesaSettlementService {
             if (cleanReceipt != null
                     && paymentRepository.existsByMpesaReceiptNumberAndIdNot(cleanReceipt, p.getId())) {
                 return review(p, "Receipt " + cleanReceipt + " is already recorded on another payment", evidence);
+            }
+            if (p.getBooking() == null) {
+                return settleQuote(p, cleanReceipt, evidence);
             }
 
             // Cancelled bookings are soft-deleted, so this lookup is empty for them.
@@ -177,6 +193,61 @@ public class MpesaSettlementService {
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────
+    private Outcome settleQuote(Payment p, String receipt, String evidence) {
+        EnquiryQuote quote = p.getQuote();
+        TourEnquiry enquiry = enquiryRepository
+                .findByIdForUpdate(quote.getEnquiry().getId())
+                .orElse(null);
+
+        if (enquiry == null) {
+            return review(p, "Enquiry not found; customer was charged", evidence);
+        }
+        if (enquiry.getBookingReference() != null) {
+            return review(p, "Booking " + enquiry.getBookingReference()
+                    + " was created while this payment was in progress", evidence);
+        }
+        if (quote.getStatus() != QuoteStatus.ACCEPTED) {
+            return review(p, "Quote is " + quote.getStatus() + "; customer was charged", evidence);
+        }
+
+        BigDecimal verified = submissionRepository.sumVerifiedForQuote(
+                quote.getId(), PaymentSubmissionStatus.VERIFIED);
+        if (verified == null) verified = BigDecimal.ZERO;
+        if (verified.add(p.getAmount()).compareTo(quote.getTotalPrice()) > 0) {
+            return review(p, "Payment would exceed the quote total", evidence);
+        }
+
+        // A sweep can settle before the callback, leaving no receipt.
+        String reference = receipt != null ? receipt
+                : "STK" + p.getId().toString().replace("-", "")
+                .substring(0, 7).toUpperCase(Locale.ROOT);
+
+        if (submissionRepository.existsByChannelAndReferenceCodeAndStatusNot(
+                PaymentChannel.MPESA, reference, PaymentSubmissionStatus.REJECTED)) {
+            return review(p, "Code " + reference + " is already on a payment claim", evidence);
+        }
+
+        PaymentSubmission s = PaymentSubmission.builder()
+                .quote(quote)
+                .channel(PaymentChannel.MPESA)
+                .referenceCode(reference)
+                .amountPaid(p.getAmount())
+                .payerName(enquiry.getFullName())
+                .status(PaymentSubmissionStatus.VERIFIED)
+                .build();
+        s.setVerifiedAmount(p.getAmount());
+        s.setVerifiedBy("SYSTEM:MPESA");
+        s.setVerifiedAt(Instant.now());
+        s.setVerificationNote("Confirmed by STK query, payment " + p.getId());
+        submissionRepository.save(s);
+
+        p.markSuccess(receipt, evidence);
+        paymentRepository.save(p);
+
+        log.info("M-Pesa quote payment settled. paymentId={} quoteId={} amount={}",
+                p.getId(), quote.getId(), p.getAmount());
+        return Outcome.SETTLED;
+    }
 
     private Payment lock(UUID paymentId) {
         return paymentRepository.findByIdForUpdate(paymentId)
@@ -188,7 +259,7 @@ public class MpesaSettlementService {
         if (evidence != null) p.setRawCallbackPayload(evidence);
         paymentRepository.save(p);
         log.error("M-PESA PAYMENT REQUIRES REVIEW. paymentId={} bookingId={} amount={} reason={}",
-                p.getId(), p.getBooking().getId(), p.getAmount(), reason);
+                p.getId(), p.getBooking() != null ? p.getBooking().getId() : null, p.getAmount(), reason);
         return Outcome.REVIEW; // commit, never throw: the evidence must be kept
     }
 

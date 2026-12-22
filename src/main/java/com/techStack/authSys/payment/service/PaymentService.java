@@ -22,7 +22,7 @@ import com.techStack.authSys.tour.repository.TourEnquiryRepository;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -77,6 +77,10 @@ public class PaymentService {
 
     private static final String KES = "KES";
     private static final int MAX_ATTEMPTS_PER_HOUR = 5;
+
+    // field (import org.springframework.beans.factory.annotation.Value)
+    @Value("${app.payments.deposit-percent:100}")
+    private BigDecimal depositPercent;
 
     /**
      * Daraja account reference, limited to 12 characters.
@@ -392,6 +396,19 @@ public class PaymentService {
                 due,
                 "the amount still due"
         );
+
+        BigDecimal deposit = quote.getTotalPrice()
+                .multiply(depositPercent)
+                .divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
+
+        BigDecimal minimum = deposit.subtract(verified)
+                .setScale(0, RoundingMode.CEILING)
+                .min(due.setScale(0, RoundingMode.FLOOR));
+
+        if (amount.compareTo(minimum) < 0) {
+            throw new CustomException(HttpStatus.BAD_REQUEST,
+                    "The minimum payment is KES " + minimum.toPlainString() + ".");
+        }
 
         // 10. Prevent concurrent M-Pesa and manual payment attempts.
         boolean mpesaPending = paymentRepository.existsByQuoteIdAndStatus(
