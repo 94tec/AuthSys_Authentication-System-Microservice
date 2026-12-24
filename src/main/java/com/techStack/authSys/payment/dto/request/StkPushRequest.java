@@ -17,9 +17,13 @@ public record StkPushRequest(
 
         @NotNull(message = "Payment amount is required")
         @Positive(message = "Payment amount must be greater than zero")
-        @DecimalMin(value = "1", message = "Minimum payment is KES 1")
-        @Digits(integer = 10, fraction = 0, message = "M-Pesa payments must be whole Kenyan shillings")
+        @DecimalMin(value = "0.01", message = "Payment amount must be greater than zero")
+        @Digits(integer = 10, fraction = 2, message = "Use at most two decimal places")
         BigDecimal amount,
+
+/** KES the customer was shown. If the real charge is more than 1% higher, the request is refused. */
+        @Positive
+        BigDecimal expectedKes,   // optional
 
         /** Safaricom numbers: 2547XXXXXXXX or 2541XXXXXXXX. */
         @NotBlank(message = "Phone number is required")

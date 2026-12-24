@@ -157,6 +157,7 @@ public class SecurityConfig {
                         // everything else under these prefixes: admin only (payment verification lives here)
                         .pathMatchers("/api/tokens/**", "/api/logs/**", "/api/admin/**",
                                 "/api/payments/**", "/api/revenue/**").hasAnyRole("SUPER_ADMIN", "ADMIN")
+                        .pathMatchers(HttpMethod.GET, "/api/payments/mpesa/fx-quote").hasAnyRole(SIGNED_IN)
                         .pathMatchers("/api/manager/**").hasAnyRole("SUPER_ADMIN", "ADMIN", "MANAGER")
 
                         // everything not listed: staff only (so a missing customer rule shows up as a 403)

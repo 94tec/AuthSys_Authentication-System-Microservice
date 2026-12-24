@@ -125,6 +125,7 @@ public interface PaymentRepository extends JpaRepository<Payment, UUID> {
 
     /** Attempts started since a point in time; used to rate-limit prompts per booking. */
     long countByBookingIdAndInitiatedAtAfter(UUID bookingId, OffsetDateTime since);
+    long countByQuoteIdAndInitiatedAtAfter(UUID quoteId, OffsetDateTime since);
 
     boolean existsByQuoteIdAndStatus(UUID quoteId, PaymentStatus status);
 }

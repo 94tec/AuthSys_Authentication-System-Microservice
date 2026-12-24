@@ -8,6 +8,7 @@ import com.techStack.authSys.common.exception.CustomException;
 import com.techStack.authSys.common.exception.ResourceNotFoundException;
 import com.techStack.authSys.payment.dto.request.StkPushRequest;
 import com.techStack.authSys.payment.dto.response.*;
+import com.techStack.authSys.payment.fx.CurrencyConversionService;
 import com.techStack.authSys.payment.models.Payment;
 import com.techStack.authSys.payment.models.PaymentMethod;
 import com.techStack.authSys.payment.models.PaymentStatus;
@@ -19,9 +20,11 @@ import com.techStack.authSys.tour.models.QuoteStatus;
 import com.techStack.authSys.tour.models.TourEnquiry;
 import com.techStack.authSys.tour.repository.EnquiryQuoteRepository;
 import com.techStack.authSys.tour.repository.TourEnquiryRepository;
+import com.techStack.authSys.payment.fx.KesQuote;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpStatus;
@@ -41,6 +44,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.Optional;
+
+
 
 /**
  * Customer-facing M-Pesa payments: initiation, status polling, history, stats.
@@ -75,6 +81,7 @@ import java.util.UUID;
 @ConditionalOnProperty(name = "payments.mpesa.enabled", havingValue = "true")
 public class PaymentService {
 
+    private final ObjectProvider<CurrencyConversionService> fxProvider;
     private static final String KES = "KES";
     private static final int MAX_ATTEMPTS_PER_HOUR = 5;
 
@@ -87,8 +94,10 @@ public class PaymentService {
      */
     private record PaymentAttempt(
             UUID paymentId,
+            UUID bookingId,
+            UUID quoteId,
             String reference,
-            BigDecimal amount
+            BigDecimal chargeKes
     ) {}
 
     private final PaymentRepository paymentRepository;
@@ -108,38 +117,113 @@ public class PaymentService {
             StkPushRequest req,
             String customerId
     ) {
-        return Mono.fromCallable(() ->
-                        transactionTemplate.execute(tx -> createAttempt(req, customerId))
+        return resolveQuote(req)
+                .flatMap(quote ->
+                        Mono.fromCallable(() ->
+                                        transactionTemplate.execute(tx ->
+                                                createAttempt(
+                                                        req,
+                                                        customerId,
+                                                        quote.orElse(null)
+                                                )
+                                        )
+                                )
+                                .subscribeOn(Schedulers.boundedElastic())
                 )
-                .subscribeOn(Schedulers.boundedElastic())
                 .flatMap(attempt ->
                         mpesaService.initiateStkPush(
                                         req.phoneNumber(),
-                                        attempt.amount(),
+                                        attempt.chargeKes(),
                                         attempt.reference(),
                                         req.description()
                                 )
-                                .flatMap(response -> onDarajaResponse(attempt, response))
+                                .flatMap(response ->
+                                        onDarajaResponse(attempt, response)
+                                )
                                 .onErrorResume(CustomException.class, Mono::error)
-                                .onErrorResume(WebClientResponseException.class, e ->
-                                        e.getStatusCode().is4xxClientError()
+                                .onErrorResume(
+                                        WebClientResponseException.class,
+                                        e -> e.getStatusCode().is4xxClientError()
                                                 ? rejected(attempt, e)
                                                 : ambiguous(attempt, e)
                                 )
                                 .onErrorResume(e -> ambiguous(attempt, e))
                 );
     }
+    /**
+     * Resolves the booking/quote currency without acquiring a database lock.
+     *
+     * Foreign-currency amounts are converted to KES before the transaction
+     * creates the payment attempt.
+     */
+    private Mono<Optional<KesQuote>> resolveQuote(StkPushRequest req) {
 
+        return Mono.fromCallable(() -> {
 
+                    if (req.bookingId() != null) {
+                        return bookingRepository.findById(req.bookingId())
+                                .map(Booking::getCurrency)
+                                .orElseThrow(() -> new ResourceNotFoundException(
+                                        HttpStatus.NOT_FOUND,
+                                        "Booking not found."
+                                ));
+                    }
+
+                    if (req.quoteId() != null) {
+                        return quoteRepository.findById(req.quoteId())
+                                .map(q -> q.getCurrency() != null
+                                        ? q.getCurrency().name()
+                                        : KES)
+                                .orElseThrow(() -> new ResourceNotFoundException(
+                                        HttpStatus.NOT_FOUND,
+                                        "Quote not found."
+                                ));
+                    }
+
+                    throw new CustomException(
+                            HttpStatus.BAD_REQUEST,
+                            "A booking ID or quote ID is required."
+                    );
+                })
+                .subscribeOn(Schedulers.boundedElastic())
+                .flatMap(currency -> {
+
+                    if (KES.equalsIgnoreCase(currency)) {
+                        return Mono.just(Optional.<KesQuote>empty());
+                    }
+
+                    CurrencyConversionService fx =
+                            fxProvider.getIfAvailable();
+
+                    if (fx == null) {
+                        return Mono.error(new CustomException(
+                                HttpStatus.CONFLICT,
+                                "M-Pesa payments are currently unavailable "
+                                        + "for foreign-currency bookings."
+                        ));
+                    }
+
+                    return fx.quote(req.amount(), currency)
+                            .map(Optional::of)
+                            .onErrorMap(
+                                    CurrencyConversionService.FxUnavailableException.class,
+                                    e -> new CustomException(
+                                            HttpStatus.SERVICE_UNAVAILABLE,
+                                            "We can't convert to KES right now. "
+                                                    + "Please try again shortly."
+                                    )
+                            );
+                });
+    }
     // ── Create payment attempt ──────────────────────────────────────────────
-
     private PaymentAttempt createAttempt(
             StkPushRequest req,
-            String customerId
+            String customerId,
+            KesQuote fxQuote
     ) {
         return req.bookingId() != null
-                ? createBookingAttempt(req, customerId)
-                : createQuoteAttempt(req, customerId);
+                ? createBookingAttempt(req, customerId, fxQuote)
+                : createQuoteAttempt(req, customerId, fxQuote);
     }
 
 
@@ -149,9 +233,11 @@ public class PaymentService {
      * The booking row is locked to prevent concurrent payment attempts
      * from exceeding the outstanding balance.
      */
+
     private PaymentAttempt createBookingAttempt(
             StkPushRequest req,
-            String customerId
+            String customerId,
+            KesQuote fxQuote
     ) {
 
         Booking booking = bookingRepository
@@ -161,7 +247,7 @@ public class PaymentService {
                         "Booking not found: " + req.bookingId()
                 ));
 
-        // IDOR protection: do not reveal another customer's booking.
+        // IDOR protection.
         if (!booking.getCustomerId().equals(customerId)) {
             throw new ResourceNotFoundException(
                     HttpStatus.NOT_FOUND,
@@ -180,15 +266,7 @@ public class PaymentService {
             );
         }
 
-        // M-Pesa is KES only.
-        requireKes(String.valueOf(booking.getCurrency()));
-
-        /*
-         * An expired payment hold blocks new payment prompts
-         * while a booking is still awaiting its confirmation payment.
-         *
-         * Confirmed bookings can still receive balance payments.
-         */
+        // Reject expired payment holds.
         if (booking.getStatus() == BookingStatus.PENDING_PAYMENT
                 && booking.isHoldExpired(Instant.now())) {
 
@@ -199,6 +277,7 @@ public class PaymentService {
             );
         }
 
+        // 1. Calculate outstanding balance FIRST.
         BigDecimal balance = booking.getBalanceAmount();
 
         if (balance == null || balance.signum() <= 0) {
@@ -208,31 +287,89 @@ public class PaymentService {
             );
         }
 
-        BigDecimal amount = validateAmount(
+        // 2. Validate requested amount against this booking's balance.
+        BigDecimal paymentAmount = validateAmount(
                 req.amount(),
                 balance,
                 "the outstanding balance"
         );
 
-        /*
-         * Enforce the minimum next payment only for bookings
-         * that are still awaiting their initial confirmation payment.
-         */
-        if (booking.getStatus() == BookingStatus.PENDING_PAYMENT) {
+        // 3. Resolve the actual amount to charge through M-Pesa.
+        String bookingCurrency = String.valueOf(booking.getCurrency());
 
-            BigDecimal minimum = booking.minimumNextPayment()
-                    .setScale(0, RoundingMode.CEILING);
+        BigDecimal chargeKes;
 
-            if (amount.compareTo(minimum) < 0) {
+        if (KES.equalsIgnoreCase(bookingCurrency)) {
+
+            // KES payments must be whole shillings.
+            if (paymentAmount.stripTrailingZeros().scale() > 0) {
                 throw new CustomException(
                         HttpStatus.BAD_REQUEST,
-                        "The minimum payment to confirm this booking is KES "
-                                + minimum.toPlainString() + "."
+                        "M-Pesa payments in KES must be whole Kenyan shillings."
+                );
+            }
+
+            chargeKes = paymentAmount.setScale(0, RoundingMode.UNNECESSARY);
+
+        } else {
+
+            if (fxQuote == null
+                    || !bookingCurrency.equalsIgnoreCase(fxQuote.fromCurrency())
+                    || fxQuote.fromAmount().compareTo(paymentAmount) != 0) {
+
+                throw new CustomException(
+                        HttpStatus.CONFLICT,
+                        "The currency conversion quote is invalid. Please try again."
+                );
+            }
+
+            if (fxQuote.validUntil() == null
+                    || !fxQuote.validUntil().isAfter(Instant.now())) {
+
+                throw new CustomException(
+                        HttpStatus.CONFLICT,
+                        "The currency conversion quote has expired. Please try again."
+                );
+            }
+
+            chargeKes = fxQuote.kesAmount();
+        }
+
+        if (chargeKes == null || chargeKes.signum() <= 0) {
+            throw new CustomException(
+                    HttpStatus.BAD_REQUEST,
+                    "The M-Pesa charge amount is invalid."
+            );
+        }
+
+        // 4. Enforce the minimum next payment for pending bookings.
+        if (booking.getStatus() == BookingStatus.PENDING_PAYMENT) {
+
+            BigDecimal minimum = booking.minimumNextPayment();
+
+            if (minimum == null || minimum.signum() <= 0) {
+                throw new CustomException(
+                        HttpStatus.CONFLICT,
+                        "The minimum booking payment could not be calculated."
+                );
+            }
+
+            // Round according to the booking currency.
+            minimum = KES.equalsIgnoreCase(bookingCurrency)
+                    ? minimum.setScale(0, RoundingMode.CEILING)
+                    : minimum.setScale(2, RoundingMode.CEILING);
+
+            if (paymentAmount.compareTo(minimum) < 0) {
+                throw new CustomException(
+                        HttpStatus.BAD_REQUEST,
+                        "The minimum payment to confirm this booking is "
+                                + minimum.toPlainString() + " "
+                                + bookingCurrency + "."
                 );
             }
         }
 
-        // One pending attempt per booking.
+        // 5. Prevent duplicate pending attempts.
         if (paymentRepository.existsByBookingIdAndStatus(
                 booking.getId(),
                 PaymentStatus.PENDING
@@ -244,7 +381,7 @@ public class PaymentService {
             );
         }
 
-        // Rate limit: maximum five attempts within one hour.
+        // 6. Rate limit: maximum five attempts within one hour.
         long recentAttempts =
                 paymentRepository.countByBookingIdAndInitiatedAtAfter(
                         booking.getId(),
@@ -259,25 +396,38 @@ public class PaymentService {
             );
         }
 
+        // 7. Persist the payment attempt.
         Payment payment = paymentRepository.saveAndFlush(
                 Payment.builder()
                         .booking(booking)
                         .customerId(customerId)
-                        .amount(amount)
-                        .currency(KES)
+                        .amount(paymentAmount)
+                        .currency(bookingCurrency)
                         .method(PaymentMethod.MPESA)
                         .status(PaymentStatus.PENDING)
                         .phoneNumber(req.phoneNumber())
                         .build()
         );
 
+        log.info(
+                "Booking M-Pesa attempt created. paymentId={} bookingId={} "
+                        + "customerId={} paymentAmount={} currency={} chargeKes={}",
+                payment.getId(),
+                booking.getId(),
+                customerId,
+                paymentAmount,
+                bookingCurrency,
+                chargeKes
+        );
+
         return new PaymentAttempt(
                 payment.getId(),
+                booking.getId(),
+                null,
                 "BK-" + shortId(booking.getId()),
-                payment.getAmount()
+                chargeKes
         );
     }
-
 
     /**
      * Payment on an accepted quote before a booking exists.
@@ -308,9 +458,11 @@ public class PaymentService {
      * All payment operations for the same enquiry should follow
      * the same lock order.
      */
+
     private PaymentAttempt createQuoteAttempt(
             StkPushRequest req,
-            String customerId
+            String customerId,
+            KesQuote fxQuote
     ) {
 
         // 1. Initial lookup: identify the parent enquiry.
@@ -322,7 +474,7 @@ public class PaymentService {
 
         UUID enquiryId = initialQuote.getEnquiry().getId();
 
-        // 2. Lock the enquiry to serialize payments and conversions.
+        // 2. Lock enquiry.
         TourEnquiry enquiry = enquiryRepository
                 .findByIdForUpdate(enquiryId)
                 .orElseThrow(() -> new ResourceNotFoundException(
@@ -330,7 +482,7 @@ public class PaymentService {
                         "Quote not found: " + req.quoteId()
                 ));
 
-        // 3. Ownership check before further processing.
+        // 3. Ownership check.
         if (!customerId.equals(enquiry.getUserId())) {
             throw new ResourceNotFoundException(
                     HttpStatus.NOT_FOUND,
@@ -338,7 +490,7 @@ public class PaymentService {
             );
         }
 
-        // 4. Reload and lock the quote after acquiring the enquiry lock.
+        // 4. Lock quote.
         EnquiryQuote quote = quoteRepository
                 .findByIdForUpdate(req.quoteId())
                 .filter(q -> q.getEnquiry().getId().equals(enquiryId))
@@ -364,12 +516,10 @@ public class PaymentService {
             );
         }
 
-        // 7. M-Pesa supports KES payments only.
-        requireKes(
-                quote.getCurrency() != null
-                        ? quote.getCurrency().name()
-                        : null
-        );
+        // 7. Determine the quote currency.
+        String quoteCurrency = quote.getCurrency() != null
+                ? quote.getCurrency().name()
+                : KES;
 
         // 8. Calculate verified manual payments.
         BigDecimal verified = submissionRepository.sumVerifiedForQuote(
@@ -381,6 +531,7 @@ public class PaymentService {
             verified = BigDecimal.ZERO;
         }
 
+        // 9. Calculate the outstanding amount BEFORE validation.
         BigDecimal due = quote.getTotalPrice().subtract(verified);
 
         if (due.signum() <= 0) {
@@ -390,27 +541,99 @@ public class PaymentService {
             );
         }
 
-        // 9. Validate requested amount against the remaining balance.
-        BigDecimal amount = validateAmount(
+        // 10. Validate requested amount against remaining balance.
+        BigDecimal paymentAmount = validateAmount(
                 req.amount(),
                 due,
                 "the amount still due"
         );
 
-        BigDecimal deposit = quote.getTotalPrice()
-                .multiply(depositPercent)
-                .divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
+        // 11. Resolve the KES amount to charge.
+        BigDecimal chargeKes;
 
-        BigDecimal minimum = deposit.subtract(verified)
-                .setScale(0, RoundingMode.CEILING)
-                .min(due.setScale(0, RoundingMode.FLOOR));
+        if (KES.equalsIgnoreCase(quoteCurrency)) {
 
-        if (amount.compareTo(minimum) < 0) {
-            throw new CustomException(HttpStatus.BAD_REQUEST,
-                    "The minimum payment is KES " + minimum.toPlainString() + ".");
+            if (paymentAmount.stripTrailingZeros().scale() > 0) {
+                throw new CustomException(
+                        HttpStatus.BAD_REQUEST,
+                        "M-Pesa payments in KES must be whole Kenyan shillings."
+                );
+            }
+
+            chargeKes = paymentAmount.setScale(
+                    0,
+                    RoundingMode.UNNECESSARY
+            );
+
+        } else {
+
+            if (fxQuote == null
+                    || !quoteCurrency.equalsIgnoreCase(fxQuote.fromCurrency())
+                    || fxQuote.fromAmount().compareTo(paymentAmount) != 0) {
+
+                throw new CustomException(
+                        HttpStatus.CONFLICT,
+                        "The currency conversion quote is invalid. Please try again."
+                );
+            }
+
+            if (fxQuote.validUntil() == null
+                    || !fxQuote.validUntil().isAfter(Instant.now())) {
+
+                throw new CustomException(
+                        HttpStatus.CONFLICT,
+                        "The currency conversion quote has expired. Please try again."
+                );
+            }
+
+            chargeKes = fxQuote.kesAmount();
         }
 
-        // 10. Prevent concurrent M-Pesa and manual payment attempts.
+        if (chargeKes == null || chargeKes.signum() <= 0) {
+            throw new CustomException(
+                    HttpStatus.BAD_REQUEST,
+                    "The M-Pesa charge amount is invalid."
+            );
+        }
+
+        // 12. Calculate minimum deposit in the quote's original currency.
+        BigDecimal deposit = quote.getTotalPrice()
+                .multiply(depositPercent)
+                .divide(
+                        BigDecimal.valueOf(100),
+                        2,
+                        RoundingMode.HALF_UP
+                );
+
+        BigDecimal minimum = deposit.subtract(verified);
+
+        if (minimum.signum() < 0) {
+            minimum = BigDecimal.ZERO;
+        }
+
+        // Do not round foreign currency deposits to whole KES.
+        minimum = KES.equalsIgnoreCase(quoteCurrency)
+                ? minimum.setScale(0, RoundingMode.CEILING)
+                : minimum.setScale(2, RoundingMode.CEILING);
+
+        BigDecimal maximumMinimum = KES.equalsIgnoreCase(quoteCurrency)
+                ? due.setScale(0, RoundingMode.FLOOR)
+                : due.setScale(2, RoundingMode.FLOOR);
+
+        minimum = minimum.min(maximumMinimum);
+
+        if (paymentAmount.compareTo(minimum) < 0) {
+            throw new CustomException(
+                    HttpStatus.BAD_REQUEST,
+                    "The minimum payment is "
+                            + minimum.toPlainString()
+                            + " "
+                            + quoteCurrency
+                            + "."
+            );
+        }
+
+        // 13. Prevent concurrent M-Pesa and manual payment attempts.
         boolean mpesaPending = paymentRepository.existsByQuoteIdAndStatus(
                 quote.getId(),
                 PaymentStatus.PENDING
@@ -429,13 +652,13 @@ public class PaymentService {
             );
         }
 
-        // 11. Persist the M-Pesa payment attempt.
+        // 14. Persist original quote amount and currency.
         Payment payment = paymentRepository.saveAndFlush(
                 Payment.builder()
                         .quote(quote)
                         .customerId(customerId)
-                        .amount(amount)
-                        .currency(KES)
+                        .amount(paymentAmount)
+                        .currency(quoteCurrency)
                         .method(PaymentMethod.MPESA)
                         .status(PaymentStatus.PENDING)
                         .phoneNumber(req.phoneNumber())
@@ -444,19 +667,24 @@ public class PaymentService {
 
         log.info(
                 "Quote M-Pesa payment attempt created. paymentId={} quoteId={} "
-                        + "enquiryId={} customerId={} amount={} remainingDue={}",
+                        + "enquiryId={} customerId={} paymentAmount={} "
+                        + "currency={} chargeKes={} remainingDue={}",
                 payment.getId(),
                 quote.getId(),
                 enquiry.getId(),
                 customerId,
-                amount,
+                paymentAmount,
+                quoteCurrency,
+                chargeKes,
                 due
         );
 
         return new PaymentAttempt(
                 payment.getId(),
+                null,
+                quote.getId(),
                 "QT-" + shortId(quote.getId()),
-                payment.getAmount()
+                chargeKes
         );
     }
 
@@ -472,13 +700,11 @@ public class PaymentService {
         }
     }
 
-
     private static BigDecimal validateAmount(
             BigDecimal amount,
             BigDecimal max,
             String what
     ) {
-
         if (amount == null || amount.signum() <= 0) {
             throw new CustomException(
                     HttpStatus.BAD_REQUEST,
@@ -486,24 +712,22 @@ public class PaymentService {
             );
         }
 
-        if (amount.stripTrailingZeros().scale() > 0) {
+        if (amount.stripTrailingZeros().scale() > 2) {
             throw new CustomException(
                     HttpStatus.BAD_REQUEST,
-                    "M-Pesa payments must be whole Kenyan shillings."
+                    "Payment amount cannot have more than two decimal places."
             );
         }
 
-        if (amount.compareTo(max) > 0) {
+        if (max == null || amount.compareTo(max) > 0) {
             throw new CustomException(
                     HttpStatus.BAD_REQUEST,
-                    "That is more than " + what
-                            + " (KES " + max.toPlainString() + ")."
+                    "That is more than " + what + "."
             );
         }
 
-        return amount.setScale(2);
+        return amount.setScale(2, RoundingMode.UNNECESSARY);
     }
-
 
     private static String shortId(UUID id) {
         return id.toString()
