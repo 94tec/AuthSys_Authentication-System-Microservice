@@ -14,7 +14,6 @@ import com.techStack.authSys.tour.repository.TourEnquiryRepository;
 import com.techStack.authSys.tour.models.EnquiryQuote;
 import com.techStack.authSys.tour.models.QuoteStatus;
 import com.techStack.authSys.tour.models.TourEnquiry;
-import com.techStack.authSys.tour.repository.TourEnquiryRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -22,6 +21,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.OffsetDateTime;
 import java.util.UUID;
 import java.time.Instant;
@@ -57,79 +57,185 @@ public class MpesaSettlementService {
      * receipt / callbackAmount / callbackPhone come from an UNTRUSTED callback and are optional
      * cross-checks. The amount applied is always OUR recorded amount.
      */
-    public Outcome applySuccess(UUID paymentId, String receipt, BigDecimal callbackAmount,
-                                String callbackPhone, String evidence) {
+
+    public Outcome applySuccess(
+            UUID paymentId,
+            String receipt,
+            BigDecimal callbackAmount,
+            String callbackPhone,
+            String evidence
+    ) {
         final String cleanReceipt = cleanReceipt(receipt);
 
         return transactionTemplate.execute(tx -> {
             Payment p = lock(paymentId);
 
-            if (p.getStatus() == PaymentStatus.SUCCESS || p.getStatus() == PaymentStatus.REFUNDED) {
+            // 1. Idempotency
+            if (p.getStatus() == PaymentStatus.SUCCESS
+                    || p.getStatus() == PaymentStatus.REFUNDED) {
                 return Outcome.ALREADY_FINAL;
             }
+
             if (p.getStatus() == PaymentStatus.REQUIRES_REVIEW) {
                 return Outcome.REVIEW;
             }
+
             if (p.getStatus() != PaymentStatus.PENDING) {
-                // FAILED / CANCELLED / EXPIRED, yet Safaricom says the money moved.
-                return review(p, "Safaricom confirms the charge succeeded after this attempt was marked "
-                        + p.getStatus() + (cleanReceipt != null ? " (receipt " + cleanReceipt + ")" : ""), evidence);
+                return review(
+                        p,
+                        "Safaricom confirms the charge succeeded after this attempt was marked "
+                                + p.getStatus(),
+                        evidence
+                );
             }
 
-            if (callbackAmount != null && callbackAmount.compareTo(p.getAmount()) != 0) {
-                return review(p, "Callback amount " + callbackAmount + " differs from the amount requested "
-                        + p.getAmount(), evidence);
+            // 2. Validate our recorded M-Pesa charge
+            if (!hasValidChargeSnapshot(p)) {
+                return review(
+                        p,
+                        "Recorded payment amount, FX snapshot or KES charge is inconsistent",
+                        evidence
+                );
             }
-            // Only compare a full number; masked values like 2547*****123 are skipped.
-            if (callbackPhone != null && callbackPhone.matches("\\+?\\d{9,15}")
+
+            if (!"KES".equalsIgnoreCase(p.getChargeCurrency())) {
+                return review(p, "M-Pesa charge currency is not KES", evidence);
+            }
+
+            // 3. Daraja callback amount is the KES charge, not original amount
+            if (callbackAmount != null
+                    && callbackAmount.compareTo(p.getChargeAmount()) != 0) {
+                return review(
+                        p,
+                        "Callback amount " + callbackAmount
+                                + " differs from recorded KES charge "
+                                + p.getChargeAmount(),
+                        evidence
+                );
+            }
+
+            // 4. Validate phone
+            if (callbackPhone != null
+                    && callbackPhone.matches("\\+?\\d{9,15}")
                     && !samePhone(callbackPhone, p.getPhoneNumber())) {
-                return review(p, "Callback phone does not match the number the prompt was sent to", evidence);
+                return review(
+                        p,
+                        "Callback phone does not match the number the prompt was sent to",
+                        evidence
+                );
             }
+
+            // 5. Prevent duplicate receipt assignment
             if (cleanReceipt != null
-                    && paymentRepository.existsByMpesaReceiptNumberAndIdNot(cleanReceipt, p.getId())) {
-                return review(p, "Receipt " + cleanReceipt + " is already recorded on another payment", evidence);
+                    && paymentRepository.existsByMpesaReceiptNumberAndIdNot(
+                    cleanReceipt, p.getId())) {
+                return review(
+                        p,
+                        "Receipt " + cleanReceipt
+                                + " is already recorded on another payment",
+                        evidence
+                );
             }
+
+            // 6. Quote payments have their own settlement path
             if (p.getBooking() == null) {
+                if (p.getQuote() == null) {
+                    return review(p, "Payment has no booking or quote target", evidence);
+                }
+
                 return settleQuote(p, cleanReceipt, evidence);
             }
 
-            // Cancelled bookings are soft-deleted, so this lookup is empty for them.
-            Booking b = bookingRepository.findByIdAndDeletedFalseForUpdate(p.getBooking().getId()).orElse(null);
+            // 7. Lock booking
+            Booking b = bookingRepository
+                    .findByIdAndDeletedFalseForUpdate(p.getBooking().getId())
+                    .orElse(null);
+
             if (b == null) {
-                return review(p, "Booking was cancelled or removed; customer was charged", evidence);
+                return review(
+                        p,
+                        "Booking was cancelled or removed; customer was charged",
+                        evidence
+                );
             }
 
-            if (b.getBalanceAmount() == null || p.getAmount().compareTo(b.getBalanceAmount()) > 0) {
-                return review(p, "Amount exceeds the booking's outstanding balance of "
-                        + b.getBalanceAmount(), evidence);
+            // 8. Check booking status BEFORE changing its balance
+            if (b.getStatus() == BookingStatus.CANCELLED
+                    || b.getStatus() == BookingStatus.NO_SHOW
+                    || b.getStatus() == BookingStatus.COMPLETED
+                    || b.getStatus() == BookingStatus.EXPIRED) {
+                return review(
+                        p,
+                        "Booking is " + b.getStatus()
+                                + "; money received needs manual handling or a refund",
+                        evidence
+                );
             }
 
-            if (b.getStatus() == BookingStatus.CANCELLED || b.getStatus() == BookingStatus.NO_SHOW
-                    || b.getStatus() == BookingStatus.COMPLETED || b.getStatus() == BookingStatus.EXPIRED) {
-                return review(p, "Booking is " + b.getStatus()
-                        + "; money received needs manual handling or a refund", evidence);
+            // 9. Match the original payment currency to the booking currency
+            String bookingCurrency = String.valueOf(b.getCurrency());
+
+            if (p.getCurrency() == null
+                    || !p.getCurrency().equalsIgnoreCase(bookingCurrency)) {
+                return review(
+                        p,
+                        "Payment currency " + p.getCurrency()
+                                + " differs from booking currency " + bookingCurrency,
+                        evidence
+                );
             }
 
-            // M-Pesa transactions are KES-only.
-            // Never settle a KES charge against a booking priced in another currency.
-            if (!"KES".equalsIgnoreCase(b.getCurrency())) {
-                return review(p, "Booking is priced in " + b.getCurrency()
-                        + " but the M-Pesa charge was in KES", evidence);
+            // 10. Validate original-currency amount against outstanding balance
+            if (p.getAmount() == null
+                    || p.getAmount().signum() <= 0
+                    || b.getBalanceAmount() == null
+                    || p.getAmount().compareTo(b.getBalanceAmount()) > 0) {
+                return review(
+                        p,
+                        "Original payment amount exceeds or cannot be checked against "
+                                + "the booking's outstanding balance",
+                        evidence
+                );
             }
 
-
+            // 11. Credit exactly once, using the original booking currency
             try {
-                b.recordPayment(p.getAmount(), cleanReceipt != null ? cleanReceipt : p.getCheckoutRequestId());
+                b.recordPayment(
+                        p.getAmount(),
+                        cleanReceipt != null
+                                ? cleanReceipt
+                                : p.getCheckoutRequestId()
+                );
             } catch (IllegalArgumentException | IllegalStateException e) {
-                return review(p, "Booking rejected the payment: " + e.getMessage(), evidence);
+                return review(
+                        p,
+                        "Booking rejected the payment: " + e.getMessage(),
+                        evidence
+                );
             }
 
+            // 12. Mark payment successful only after booking accepts the credit
             p.markSuccess(cleanReceipt, evidence);
+
             paymentRepository.save(p);
             bookingRepository.save(b);
 
-            log.info("M-Pesa payment settled. paymentId={} bookingId={} amount={} receipt={} bookingStatus={} balance={}",
-                    p.getId(), b.getId(), p.getAmount(), cleanReceipt, b.getStatus(), b.getBalanceAmount());
+            log.info(
+                    "M-Pesa payment settled. paymentId={} bookingId={} "
+                            + "originalAmount={} originalCurrency={} "
+                            + "chargeAmount={} chargeCurrency={} receipt={} "
+                            + "bookingStatus={} balance={}",
+                    p.getId(),
+                    b.getId(),
+                    p.getAmount(),
+                    p.getCurrency(),
+                    p.getChargeAmount(),
+                    p.getChargeCurrency(),
+                    cleanReceipt,
+                    b.getStatus(),
+                    b.getBalanceAmount()
+            );
+
             return Outcome.SETTLED;
         });
     }
@@ -195,6 +301,9 @@ public class MpesaSettlementService {
     // ── Helpers ──────────────────────────────────────────────────────────────
     private Outcome settleQuote(Payment p, String receipt, String evidence) {
         EnquiryQuote quote = p.getQuote();
+        if (quote == null || quote.getEnquiry() == null) {
+            return review(p, "Payment quote or enquiry relationship is missing", evidence);
+        }
         TourEnquiry enquiry = enquiryRepository
                 .findByIdForUpdate(quote.getEnquiry().getId())
                 .orElse(null);
@@ -206,13 +315,43 @@ public class MpesaSettlementService {
             return review(p, "Booking " + enquiry.getBookingReference()
                     + " was created while this payment was in progress", evidence);
         }
+
         if (quote.getStatus() != QuoteStatus.ACCEPTED) {
             return review(p, "Quote is " + quote.getStatus() + "; customer was charged", evidence);
         }
 
+        String quoteCurrency = quote.getCurrency() != null
+                ? quote.getCurrency().name()
+                : "KES";
+
+        if (p.getCurrency() == null
+                || !p.getCurrency().equalsIgnoreCase(quoteCurrency)) {
+            return review(
+                    p,
+                    "Payment currency " + p.getCurrency()
+                            + " differs from quote currency " + quoteCurrency,
+                    evidence
+            );
+        }
+
+        if (p.getAmount() == null || p.getAmount().signum() <= 0) {
+            return review(p, "Invalid original-currency payment amount", evidence);
+        }
+
+        if (quote.getTotalPrice() == null
+                || quote.getTotalPrice().signum() <= 0) {
+            return review(p, "Quote has an invalid total price", evidence);
+        }
+
         BigDecimal verified = submissionRepository.sumVerifiedForQuote(
-                quote.getId(), PaymentSubmissionStatus.VERIFIED);
-        if (verified == null) verified = BigDecimal.ZERO;
+                quote.getId(),
+                PaymentSubmissionStatus.VERIFIED
+        );
+
+        if (verified == null) {
+            verified = BigDecimal.ZERO;
+        }
+
         if (verified.add(p.getAmount()).compareTo(quote.getTotalPrice()) > 0) {
             return review(p, "Payment would exceed the quote total", evidence);
         }
@@ -281,4 +420,37 @@ public class MpesaSettlementService {
     private static String digits(String s) {
         return s == null ? "" : s.replaceAll("\\D", "");
     }
+
+
+    private boolean hasValidChargeSnapshot(Payment p) {
+        if (p.getAmount() == null
+                || p.getAmount().signum() <= 0
+                || p.getChargeAmount() == null
+                || p.getChargeAmount().signum() <= 0
+                || !"KES".equalsIgnoreCase(p.getChargeCurrency())) {
+            return false;
+        }
+
+        if ("KES".equalsIgnoreCase(p.getCurrency())) {
+            return p.getAmount().compareTo(p.getChargeAmount()) == 0;
+        }
+
+        if (p.getMarketRate() == null
+                || p.getAppliedRate() == null
+                || p.getMarketRate().signum() <= 0
+                || p.getAppliedRate().signum() <= 0
+                || p.getFxQuotedAt() == null
+                || p.getFxValidUntil() == null
+                || p.getFxSource() == null
+                || p.getFxSource().isBlank()) {
+            return false;
+        }
+
+        BigDecimal expectedKes = p.getAmount()
+                .multiply(p.getAppliedRate())
+                .setScale(0, RoundingMode.CEILING);
+
+        return expectedKes.compareTo(p.getChargeAmount()) == 0;
+    }
+
 }

@@ -43,6 +43,11 @@ public class MpesaReconciliationService {
 
     private record Snapshot(PaymentStatus status, String checkoutRequestId, OffsetDateTime initiatedAt) {}
 
+    private record QueryResult(
+            Map<String, Object> response,
+            Throwable error
+    ) {}
+
     private final MpesaService mpesaService;
     private final MpesaSettlementService settlement;
     private final PaymentRepository paymentRepository;
@@ -79,14 +84,31 @@ public class MpesaReconciliationService {
             });
         }
 
+
         return mpesaService.queryStkStatus(snapshot.checkoutRequestId())
-                .flatMap(response -> blocking(() -> interpret(paymentId, snapshot, response, hint)))
-                // "Still being processed" comes back as an HTTP error; network errors land here too.
-                // Neither is a final answer, so ask again later. Settlement is idempotent.
-                .onErrorResume(e -> {
-                    log.warn("M-Pesa status check inconclusive for payment {}: {}", paymentId, e.toString());
-                    return blocking(() -> stillPending(paymentId, snapshot));
-                });
+                .map(response -> new QueryResult(response, null))
+                .onErrorResume(error -> {
+                    log.warn(
+                            "Daraja STK Query failed for payment {}: {}",
+                            paymentId,
+                            error.toString()
+                    );
+
+                    return Mono.just(new QueryResult(null, error));
+                })
+                .flatMap(result -> blocking(() -> {
+                    if (result.error() != null) {
+                        return stillPending(paymentId, snapshot);
+                    }
+
+                    return interpret(
+                            paymentId,
+                            snapshot,
+                            result.response(),
+                            hint
+                    );
+                }));
+
     }
 
     private Outcome interpret(UUID paymentId, Snapshot snapshot, Map<String, Object> response,
@@ -107,14 +129,44 @@ public class MpesaReconciliationService {
             return stillPending(paymentId, snapshot);
         }
 
+
         if (resultCode == 0) {
-            return settlement.applySuccess(paymentId,
+            return settlement.applySuccess(
+                    paymentId,
                     hint != null ? hint.receipt() : null,
                     hint != null ? hint.amount() : null,
                     hint != null ? hint.phone() : null,
-                    evidence);
+                    evidence
+            );
         }
-        return settlement.applyFailure(paymentId, resultCode, description, evidence);
+
+        // Safaricom reports the transaction is still processing.
+        if (resultCode == 1001) {
+            return stillPending(paymentId, snapshot);
+        }
+
+        // Only explicitly recognized terminal failures are finalized.
+        // Expand this set using the Daraja result codes supported by
+        // your integration and verified against its documentation.
+        if (isKnownFinalFailure(resultCode)) {
+            return settlement.applyFailure(
+                    paymentId,
+                    resultCode,
+                    description,
+                    evidence
+            );
+        }
+
+        // Unknown result codes are not safe to classify as failures.
+        log.warn(
+                "Unrecognized M-Pesa STK Query result. paymentId={} code={} description={}",
+                paymentId,
+                resultCode,
+                description
+        );
+
+        return stillPending(paymentId, snapshot);
+
     }
 
     private Outcome stillPending(UUID paymentId, Snapshot snapshot) {
@@ -128,11 +180,32 @@ public class MpesaReconciliationService {
     }
 
     private static Duration age(Snapshot snapshot) {
-        return Duration.between(snapshot.initiatedAt(), OffsetDateTime.now());
+        if (snapshot.initiatedAt() == null) {
+            return Duration.ZERO;
+        }
+
+        Duration duration = Duration.between(
+                snapshot.initiatedAt(),
+                OffsetDateTime.now()
+        );
+
+        return duration.isNegative() ? Duration.ZERO : duration;
     }
 
     /** All JPA work runs off the event loop. */
     private static <T> Mono<T> blocking(Callable<T> work) {
         return Mono.fromCallable(work).subscribeOn(Schedulers.boundedElastic());
     }
+
+    private static boolean isKnownFinalFailure(int resultCode) {
+        return switch (resultCode) {
+            case 1,       // Insufficient funds
+                 1032,    // Customer cancelled
+                 1037,    // STK request timed out
+                 2001     // Incorrect initiator security credential
+                    -> true;
+            default -> false;
+        };
+    }
+
 }

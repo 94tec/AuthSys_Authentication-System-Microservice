@@ -397,17 +397,28 @@ public class PaymentService {
         }
 
         // 7. Persist the payment attempt.
-        Payment payment = paymentRepository.saveAndFlush(
-                Payment.builder()
-                        .booking(booking)
-                        .customerId(customerId)
-                        .amount(paymentAmount)
-                        .currency(bookingCurrency)
-                        .method(PaymentMethod.MPESA)
-                        .status(PaymentStatus.PENDING)
-                        .phoneNumber(req.phoneNumber())
-                        .build()
-        );
+        Payment.PaymentBuilder paymentBuilder = Payment.builder()
+                .booking(booking)
+                .customerId(customerId)
+                .amount(paymentAmount)
+                .currency(bookingCurrency)
+                .chargeAmount(chargeKes)
+                .chargeCurrency(KES)
+                .method(PaymentMethod.MPESA)
+                .status(PaymentStatus.PENDING)
+                .phoneNumber(req.phoneNumber());
+
+        if (fxQuote != null && !KES.equalsIgnoreCase(bookingCurrency)) {
+            paymentBuilder
+                    .marketRate(fxQuote.marketRate())
+                    .appliedRate(fxQuote.appliedRate())
+                    .fxRateAsOf(fxQuote.rateAsOf())
+                    .fxQuotedAt(fxQuote.quotedAt())
+                    .fxValidUntil(fxQuote.validUntil())
+                    .fxSource(fxQuote.source());
+        }
+
+        Payment payment = paymentRepository.save(paymentBuilder.build());
 
         log.info(
                 "Booking M-Pesa attempt created. paymentId={} bookingId={} "
@@ -653,17 +664,28 @@ public class PaymentService {
         }
 
         // 14. Persist original quote amount and currency.
-        Payment payment = paymentRepository.saveAndFlush(
-                Payment.builder()
-                        .quote(quote)
-                        .customerId(customerId)
-                        .amount(paymentAmount)
-                        .currency(quoteCurrency)
-                        .method(PaymentMethod.MPESA)
-                        .status(PaymentStatus.PENDING)
-                        .phoneNumber(req.phoneNumber())
-                        .build()
-        );
+        Payment.PaymentBuilder paymentBuilder = Payment.builder()
+                .quote(quote)
+                .customerId(customerId)
+                .amount(paymentAmount)
+                .currency(quoteCurrency)
+                .chargeAmount(chargeKes)
+                .chargeCurrency(KES)
+                .method(PaymentMethod.MPESA)
+                .status(PaymentStatus.PENDING)
+                .phoneNumber(req.phoneNumber());
+
+        if (fxQuote != null && !KES.equalsIgnoreCase(quoteCurrency)) {
+            paymentBuilder
+                    .marketRate(fxQuote.marketRate())
+                    .appliedRate(fxQuote.appliedRate())
+                    .fxRateAsOf(fxQuote.rateAsOf())
+                    .fxQuotedAt(fxQuote.quotedAt())
+                    .fxValidUntil(fxQuote.validUntil())
+                    .fxSource(fxQuote.source());
+        }
+
+        Payment payment = paymentRepository.save(paymentBuilder.build());
 
         log.info(
                 "Quote M-Pesa payment attempt created. paymentId={} quoteId={} "
@@ -1095,4 +1117,5 @@ public class PaymentService {
                 .completedAt(p.getCompletedAt())
                 .build();
     }
+
 }

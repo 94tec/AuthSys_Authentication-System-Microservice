@@ -1,3 +1,4 @@
+
 package com.techStack.authSys.payment.models;
 
 import com.techStack.authSys.booking.models.Booking;
@@ -10,16 +11,9 @@ import jakarta.validation.constraints.NotNull;
 import lombok.*;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 
-/**
- * One M-Pesa payment attempt for a booking. A booking may have several rows
- * (retries, deposit then balance), and several may be SUCCESS.
- *
- * State changes go through the guarded domain methods below; they refuse
- * illegal transitions and are safe to call twice for the same outcome.
- * Settlement is done by MpesaSettlementService, never directly from a callback.
- */
 @Entity
 @Table(
         name = "payments",
@@ -39,35 +33,78 @@ import java.time.OffsetDateTime;
 @Builder
 public class Payment extends BaseEntity {
 
-    /**
-     * Booking payment target.
-     * Null when the payment is made against an accepted quote.
-     */
+    // ── Payment target ──────────────────────────────────────────────────────
+
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "booking_id", updatable = false)
     private Booking booking;
 
-    /**
-     * Quote payment target.
-     * Null when the payment is made against an existing booking.
-     */
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "quote_id", updatable = false)
     private EnquiryQuote quote;
 
-    /** Denormalised Firebase UID of the paying customer. */
     @NotBlank
     @Column(name = "customer_id", nullable = false, length = 128, updatable = false)
     private String customerId;
 
+    /**
+     * Original amount credited to the booking or quote.
+     * This is NOT necessarily the amount charged by M-Pesa.
+     */
     @NotNull
     @DecimalMin("1.00")
     @Column(name = "amount", nullable = false, precision = 12, scale = 2, updatable = false)
     private BigDecimal amount;
 
-    @Column(name = "currency", length = 3, nullable = false, updatable = false)
+    /**
+     * Original booking/quote currency, e.g. KES, USD, EUR or GBP.
+     */
+    @NotBlank
+    @Column(name = "currency", nullable = false, length = 3, updatable = false)
     @Builder.Default
     private String currency = "KES";
+
+    // ── M-Pesa charge and FX snapshot ────────────────────────────────────────
+
+    /**
+     * Actual amount requested from Daraja.
+     * M-Pesa charges must be whole KES.
+     */
+    @NotNull
+    @DecimalMin("1")
+    @Column(name = "charge_amount", nullable = false, precision = 12, scale = 0, updatable = false)
+    private BigDecimal chargeAmount;
+
+    @NotBlank
+    @Column(name = "charge_currency", nullable = false, length = 3, updatable = false)
+    @Builder.Default
+    private String chargeCurrency = "KES";
+
+    /** Market exchange rate before applying the FX margin. */
+    @Column(name = "fx_market_rate", precision = 18, scale = 8, updatable = false)
+    private BigDecimal marketRate;
+
+    /** Actual rate used to calculate the KES charge, including the margin. */
+    @Column(name = "fx_applied_rate", precision = 18, scale = 8, updatable = false)
+    private BigDecimal appliedRate;
+
+    /** Timestamp of the underlying market rate. */
+    @Column(name = "fx_rate_as_of", updatable = false)
+    private Instant fxRateAsOf;
+
+    /** Timestamp when the conversion quote was created. */
+    @Column(name = "fx_quoted_at", updatable = false)
+    private Instant fxQuotedAt;
+
+    /** Expiry of the conversion quote used for this payment. */
+    @Column(name = "fx_valid_until", updatable = false)
+    private Instant fxValidUntil;
+
+    /** FX provider/source used to obtain the market rate. */
+    @Column(name = "fx_source", length = 100, updatable = false)
+    private String fxSource;
+
+    // ── Payment method and status ────────────────────────────────────────────
 
     @NotNull
     @Enumerated(EnumType.STRING)
@@ -82,18 +119,15 @@ public class Payment extends BaseEntity {
 
     // ── Daraja fields ────────────────────────────────────────────────────────
 
-    /** Number the STK push was sent to, format 2547XXXXXXXX. */
     @Column(name = "phone_number", length = 20)
     private String phoneNumber;
 
-    /** Safaricom CheckoutRequestID: the key for callbacks and STK Query. Unique when present. */
     @Column(name = "checkout_request_id", length = 100)
     private String checkoutRequestId;
 
     @Column(name = "merchant_request_id", length = 100)
     private String merchantRequestId;
 
-    /** M-Pesa receipt (e.g. QHT7AN6BA2). Unique when present. Null if settled via reconciliation. */
     @Column(name = "mpesa_receipt_number", length = 50)
     private String mpesaReceiptNumber;
 
@@ -103,11 +137,10 @@ public class Payment extends BaseEntity {
     @Column(name = "result_description", length = 300)
     private String resultDescription;
 
-    /** Evidence behind the final state: the callback JSON or the Daraja STK Query response. */
     @Column(name = "raw_callback_payload", columnDefinition = "TEXT")
     private String rawCallbackPayload;
 
-    // ── Review / reconciliation ──────────────────────────────────────────────
+    // ── Review / reconciliation ─────────────────────────────────────────────
 
     @Column(name = "review_reason", length = 300)
     private String reviewReason;
@@ -130,10 +163,10 @@ public class Payment extends BaseEntity {
 
     // ── Guarded transitions ──────────────────────────────────────────────────
 
-    /** receipt may be null when Daraja confirmed success via STK Query but no callback arrived. */
     public void markSuccess(String receipt, String evidence) {
-        if (status == PaymentStatus.SUCCESS) return; // idempotent
+        if (status == PaymentStatus.SUCCESS) return;
         requirePending("complete");
+
         this.status = PaymentStatus.SUCCESS;
         this.mpesaReceiptNumber = receipt;
         this.rawCallbackPayload = evidence;
@@ -144,6 +177,7 @@ public class Payment extends BaseEntity {
 
     public void markFailed(int code, String description, String evidence) {
         requirePending("fail");
+
         this.status = PaymentStatus.FAILED;
         this.resultCode = code;
         this.resultDescription = truncate(description, 300);
@@ -151,9 +185,9 @@ public class Payment extends BaseEntity {
         this.completedAt = OffsetDateTime.now();
     }
 
-    /** ResultCode 1032: request cancelled by user. */
     public void markCancelled(String evidence) {
         requirePending("cancel");
+
         this.status = PaymentStatus.CANCELLED;
         this.resultCode = 1032;
         this.resultDescription = "Request cancelled by user";
@@ -161,9 +195,9 @@ public class Payment extends BaseEntity {
         this.completedAt = OffsetDateTime.now();
     }
 
-    /** ResultCode 1037: the prompt timed out. */
     public void markExpired(String description, String evidence) {
         requirePending("expire");
+
         this.status = PaymentStatus.EXPIRED;
         this.resultCode = 1037;
         this.resultDescription = truncate(description, 300);
@@ -171,38 +205,50 @@ public class Payment extends BaseEntity {
         this.completedAt = OffsetDateTime.now();
     }
 
-    /** Money may have moved but automatic settlement is unsafe: a person must look. First reason wins. */
     public void flagForReview(String reason) {
         if (status == PaymentStatus.REQUIRES_REVIEW) return;
+
         if (status == PaymentStatus.SUCCESS || status == PaymentStatus.REFUNDED) {
-            throw new IllegalStateException("Cannot flag a " + status + " payment for review");
+            throw new IllegalStateException(
+                    "Cannot flag a " + status + " payment for review"
+            );
         }
+
         this.status = PaymentStatus.REQUIRES_REVIEW;
         this.reviewReason = truncate(reason, 300);
         this.completedAt = OffsetDateTime.now();
     }
 
-    /** Only after the money has really been returned (this class does not move money). */
     public void markRefunded() {
         if (status != PaymentStatus.SUCCESS) {
-            throw new IllegalStateException("Only a SUCCESS payment can be refunded. Current: " + status);
+            throw new IllegalStateException(
+                    "Only a SUCCESS payment can be refunded. Current: " + status
+            );
         }
+
         this.status = PaymentStatus.REFUNDED;
         this.completedAt = OffsetDateTime.now();
     }
 
+    // ── Validation ───────────────────────────────────────────────────────────
+
     private void requirePending(String action) {
         if (status != PaymentStatus.PENDING) {
-            throw new IllegalStateException("Cannot " + action + " a payment in status " + status);
+            throw new IllegalStateException(
+                    "Cannot " + action + " a payment in status " + status
+            );
         }
     }
 
-    private static String truncate(String s, int max) {
-        return s == null || s.length() <= max ? s : s.substring(0, max);
+    private static String truncate(String value, int max) {
+        return value == null || value.length() <= max
+                ? value
+                : value.substring(0, max);
     }
+
     @PrePersist
     @PreUpdate
-    private void validatePaymentTarget() {
+    private void validatePayment() {
         boolean hasBooking = booking != null;
         boolean hasQuote = quote != null;
 
@@ -210,6 +256,43 @@ public class Payment extends BaseEntity {
             throw new IllegalStateException(
                     "A payment must be linked to exactly one booking or quote."
             );
+        }
+
+        if (amount == null || amount.signum() <= 0) {
+            throw new IllegalStateException("Original payment amount must be positive.");
+        }
+
+        if (currency == null || currency.isBlank()) {
+            throw new IllegalStateException("Original payment currency is required.");
+        }
+
+        if (chargeAmount == null || chargeAmount.signum() <= 0) {
+            throw new IllegalStateException("M-Pesa charge amount must be positive.");
+        }
+
+        if (chargeAmount.stripTrailingZeros().scale() > 0) {
+            throw new IllegalStateException("M-Pesa charge amount must be a whole KES amount.");
+        }
+
+        if (!"KES".equalsIgnoreCase(chargeCurrency)) {
+            throw new IllegalStateException("M-Pesa charge currency must be KES.");
+        }
+
+        boolean hasFx = !"KES".equalsIgnoreCase(currency);
+
+        if (hasFx) {
+            if (marketRate == null || marketRate.signum() <= 0
+                    || appliedRate == null || appliedRate.signum() <= 0
+                    || fxQuotedAt == null || fxValidUntil == null
+                    || fxSource == null || fxSource.isBlank()) {
+                throw new IllegalStateException(
+                        "Foreign-currency payments require a complete FX quote snapshot."
+                );
+            }
+
+            if (!fxValidUntil.isAfter(fxQuotedAt)) {
+                throw new IllegalStateException("FX quote expiry must be after its quoted time.");
+            }
         }
     }
 }
