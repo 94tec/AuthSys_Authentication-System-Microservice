@@ -131,6 +131,9 @@ public class SecurityConfig {
                         // customer M-Pesa flow (only registered when payments.mpesa.enabled=true)
                         .pathMatchers(HttpMethod.POST, "/api/payments/mpesa/stk-push").hasAnyRole(SIGNED_IN)
                         .pathMatchers(HttpMethod.GET,
+                                "/api/payments/mpesa/preview", "/api/payments/mpesa/fx-quote")
+                        .hasAnyRole(SIGNED_IN)
+                        .pathMatchers(HttpMethod.GET,
                                 "/api/payments/*/status", "/api/payments/me", "/api/payments/my", "/api/payments/my/**")
                         .hasAnyRole(SIGNED_IN)
 
@@ -157,7 +160,6 @@ public class SecurityConfig {
                         // everything else under these prefixes: admin only (payment verification lives here)
                         .pathMatchers("/api/tokens/**", "/api/logs/**", "/api/admin/**",
                                 "/api/payments/**", "/api/revenue/**").hasAnyRole("SUPER_ADMIN", "ADMIN")
-                        .pathMatchers(HttpMethod.GET, "/api/payments/mpesa/fx-quote").hasAnyRole(SIGNED_IN)
                         .pathMatchers("/api/manager/**").hasAnyRole("SUPER_ADMIN", "ADMIN", "MANAGER")
 
                         // everything not listed: staff only (so a missing customer rule shows up as a 403)
