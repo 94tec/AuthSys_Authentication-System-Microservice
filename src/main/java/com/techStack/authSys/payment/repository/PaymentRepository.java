@@ -10,6 +10,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
+import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -74,12 +75,10 @@ public interface PaymentRepository extends JpaRepository<Payment, UUID> {
      * Used for revenue reporting on the admin dashboard.
      * Returns 0 if no successful payments exist.
      */
-    @Query("""
-            SELECT COALESCE(SUM(p.amount), 0)
-            FROM Payment p
-            WHERE p.status = com.techStack.authSys.payment.models.PaymentStatus.SUCCESS
-            """)
-    java.math.BigDecimal sumSuccessfulAmount();
+
+    @Query("select coalesce(sum(coalesce(p.chargeAmount, p.amount)), 0) from Payment p "
+            + "where p.status = com.techStack.authSys.payment.models.PaymentStatus.SUCCESS")
+    BigDecimal sumSuccessfulAmount();
 
     /**
      * Total revenue for a specific enquire-button.tsx — joins through Booking.

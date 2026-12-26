@@ -606,6 +606,10 @@ public class PaymentService {
                     "The M-Pesa charge amount is invalid."
             );
         }
+        if (chargeKes.compareTo(new BigDecimal("250000")) > 0) {
+            throw new CustomException(HttpStatus.BAD_REQUEST,
+                    "M-Pesa takes at most KES 250,000 per payment. Pay a smaller amount or use bank transfer.");
+        }
 
         // 12. Calculate minimum deposit in the quote's original currency.
         BigDecimal deposit = quote.getTotalPrice()
@@ -661,6 +665,11 @@ public class PaymentService {
                     "A payment for this quote is already awaiting confirmation. "
                             + "Please wait for it to finish."
             );
+        }
+        if (paymentRepository.countByQuoteIdAndInitiatedAtAfter(
+                quote.getId(), OffsetDateTime.now().minusHours(1)) >= MAX_ATTEMPTS_PER_HOUR) {
+            throw new CustomException(HttpStatus.TOO_MANY_REQUESTS,
+                    "Too many payment attempts. Please wait a while, or contact us.");
         }
 
         // 14. Persist original quote amount and currency.

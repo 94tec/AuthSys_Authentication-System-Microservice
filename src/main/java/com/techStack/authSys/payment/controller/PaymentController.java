@@ -2,17 +2,21 @@ package com.techStack.authSys.payment.controller;
 
 import com.techStack.authSys.auth.context.CustomUserDetails;
 import com.techStack.authSys.common.dto.ApiResponse;
+import com.techStack.authSys.common.exception.CustomException;
 import com.techStack.authSys.payment.dto.request.StkPushRequest;
 import com.techStack.authSys.payment.dto.response.PaymentResponse;
 import com.techStack.authSys.payment.dto.response.PaymentStatusResponse;
 import com.techStack.authSys.payment.dto.response.PaymentStatsResponse;
 import com.techStack.authSys.payment.dto.response.StkPushResponse;
+import com.techStack.authSys.payment.fx.CurrencyConversionService;
+import com.techStack.authSys.payment.fx.KesQuote;
 import com.techStack.authSys.payment.service.PaymentService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -22,6 +26,7 @@ import org.springframework.web.bind.annotation.*;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
+import java.math.BigDecimal;
 import java.util.UUID;
 
 /**
@@ -51,6 +56,7 @@ import java.util.UUID;
 public class PaymentController {
 
     private final PaymentService paymentService;
+    private final ObjectProvider<CurrencyConversionService> fxProvider;
 
     // ── USER: initiate payment ────────────────────────────────────────────────
 
@@ -65,6 +71,17 @@ public class PaymentController {
         log.info("STK push request: bookingId={} customerId={}", request.bookingId(), user.getUserId());
 
         return paymentService.initiateMpesaPayment(request, user.getUserId());
+    }
+    //----Mpesa preview
+    @GetMapping("/mpesa/preview")
+    public Mono<KesQuote> preview(@RequestParam String currency, @RequestParam BigDecimal amount) {
+        CurrencyConversionService fx = fxProvider.getIfAvailable();
+        if (fx == null || amount.signum() <= 0) {
+            return Mono.error(new CustomException(HttpStatus.CONFLICT, "No estimate available."));
+        }
+        return fx.quote(amount, currency)
+                .onErrorMap(CurrencyConversionService.FxUnavailableException.class,
+                        e -> new CustomException(HttpStatus.SERVICE_UNAVAILABLE, "No estimate available."));
     }
 
     // ── USER: poll payment status ─────────────────────────────────────────────
