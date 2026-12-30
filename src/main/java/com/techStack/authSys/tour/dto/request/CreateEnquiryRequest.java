@@ -22,5 +22,12 @@ public record CreateEnquiryRequest(
         @Size(max = 100) String budgetRange,
         @Size(max = 2000) String requirements,
         @Size(max = 50) String source,
-        @NotNull(message = "Consent is required") @AssertTrue(message = "Consent is required") Boolean consent
+        @NotNull(message = "Consent is required") @AssertTrue(message = "Consent is required") Boolean consent,
+
+        @Size(max = 100) String utmSource,
+        @Size(max = 100) String utmMedium,
+        @Size(max = 100) String utmCampaign,
+        @Size(max = 100) String utmContent,
+        @Size(max = 255) String referrer,
+        @Size(max = 255) String landingPage
 ) {}

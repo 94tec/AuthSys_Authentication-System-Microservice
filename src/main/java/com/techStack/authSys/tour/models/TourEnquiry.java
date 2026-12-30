@@ -103,4 +103,17 @@ public class TourEnquiry extends BaseEntity {
 
     @Column(name = "first_contacted_at")
     private Instant firstContactedAt;
+
+    @Column(name = "utm_source", length = 100)
+    private String utmSource;
+    @Column(name = "utm_medium", length = 100)
+    private String utmMedium;
+    @Column(name = "utm_campaign", length = 100)
+    private String utmCampaign;
+    @Column(name = "utm_content", length = 100)
+    private String utmContent;
+    @Column(length = 255)
+    private String referrer;
+    @Column(name = "landing_page", length = 255)
+    private String landingPage;
 }

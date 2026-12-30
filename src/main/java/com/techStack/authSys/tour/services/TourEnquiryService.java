@@ -84,6 +84,12 @@ public class TourEnquiryService {
                             .budgetRange(request.budgetRange())
                             .requirements(request.requirements())
                             .source(request.source())
+                            .utmSource(request.utmSource())
+                            .utmMedium(request.utmMedium())
+                            .utmCampaign(request.utmCampaign())
+                            .utmContent(request.utmContent())
+                            .referrer(request.referrer())
+                            .landingPage(request.landingPage())
                             .consent(true)
                             .build();
 
