@@ -9,6 +9,7 @@ import com.techStack.authSys.common.dto.ApiResponse;
 import com.techStack.authSys.common.util.HelperUtils;
 import com.techStack.authSys.identity.dto.UserRegistrationDTO;
 import com.techStack.authSys.identity.models.User;
+import com.techStack.authSys.identity.repository.UserRepository;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -27,7 +28,9 @@ import org.springframework.security.core.context.ReactiveSecurityContextHolder;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ServerWebExchange;
+import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -81,6 +84,7 @@ public class AuthController {
     private final LogoutService logoutService;
     private final Clock clock;
 
+    private final UserRepository userRepository;
     /* =========================
        User Registration
        ========================= */
@@ -681,36 +685,37 @@ public class AuthController {
     })
     @GetMapping("/me")
     @PreAuthorize("isAuthenticated()")
-    public Mono<ResponseEntity<ApiResponse<User>>> getCurrentUser() {
+    public Mono<ResponseEntity<ApiResponse<CurrentUser>>> getCurrentUser() {
         Instant requestTime = clock.instant();
 
         return ReactiveSecurityContextHolder.getContext()
-                .map(ctx -> ctx.getAuthentication().getPrincipal())
-                .flatMap(principal -> {
-                    if (principal instanceof CustomUserDetails cud) {
+                .map(ctx -> ctx.getAuthentication())
+                .flatMap(auth -> {
+                    if (auth.getPrincipal() instanceof CustomUserDetails cud) {
                         return Mono.just(cud.getUserId());
                     }
-                    if (principal instanceof String firebaseUid) {
-                        return Mono.just(firebaseUid);
+
+                    String name = auth.getName();
+                    if (!name.contains("@")) {
+                        return Mono.just(name); // already a Firebase UID
                     }
-                    return Mono.error(new IllegalStateException(
-                            "Unrecognized principal type: " + principal.getClass()));
+
+                    return Mono.fromCallable(() -> userRepository.findByEmail(name)
+                                    .orElseThrow(() -> new ResponseStatusException(
+                                            HttpStatus.NOT_FOUND, "User not found")))
+                            .subscribeOn(Schedulers.boundedElastic()) // JPA blocks
+                            .map(entity -> entity.getFirebaseUid());
                 })
                 .flatMap(firebaseServiceAuth::getUserById)
-                // getUserById → FirestoreUserRepository.findById errors with
-                // UserNotFoundException directly on a miss — it never completes
-                // empty, so no switchIfEmpty here; the onErrorResume below
-                // translates it into a proper HTTP response instead of letting
-                // it fall through to GlobalExceptionHandler as a raw 500.
                 .map(user -> {
                     log.debug("✅ Current user resolved at {} for: {}",
                             clock.instant(), HelperUtils.maskEmail(user.getEmail()));
-                    return ResponseEntity.ok(
-                            new ApiResponse<>(true, "Current user retrieved", user));
+                    return ResponseEntity.ok(new ApiResponse<>(
+                            true, "Current user retrieved", CurrentUser.from(user)));
                 })
                 .onErrorResume(com.techStack.authSys.identity.exception.UserNotFoundException.class, e ->
                         Mono.just(ResponseEntity.status(HttpStatus.NOT_FOUND)
-                                .body(new ApiResponse<>(false, e.getMessage(), null))))
+                                .body(new ApiResponse<CurrentUser>(false, e.getMessage(), null))))
                 .doOnError(e -> log.error("Error resolving current user at {}: {}",
                         requestTime, e.getMessage()));
     }
@@ -802,5 +807,15 @@ public class AuthController {
      */
     private String extractToken(String authHeader) {
         return authHeader.startsWith("Bearer ") ? authHeader.substring(7) : authHeader;
+    }
+    public record CurrentUser(String id, String email, String firstName, String lastName,
+                              String username, String status, List<String> roles,
+                              String profilePhotoUrl) {
+
+        static CurrentUser from(User u) {
+            return new CurrentUser(u.getId(), u.getEmail(), u.getFirstName(), u.getLastName(),
+                    u.getUsername(), u.getStatus().name(),
+                    List.copyOf(u.getRoleNames()), u.getProfilePictureUrl());
+        }
     }
 }
