@@ -147,6 +147,7 @@ public class SecurityConfig {
                                 "/api/admin/database/**", "/api/admin/disaster-recovery/**").hasRole("SUPER_ADMIN")
                         .pathMatchers("/api/admin/bootstrap/**", "/api/admin/system/**",
                                 "/api/admin/audit-logs/**", "/api/admin/access/**").hasAnyRole("SUPER_ADMIN", "ADMIN")
+                        .pathMatchers("/api/admin/analytics/**").hasAnyRole("SUPER_ADMIN", "ADMIN")
 
                         // enquiry queue is worked by more than ADMIN: must precede /api/admin/**
                         .pathMatchers("/api/admin/enquiries/**").hasAnyRole("SUPER_ADMIN", "ADMIN", "MANAGER", "OPERATOR")
