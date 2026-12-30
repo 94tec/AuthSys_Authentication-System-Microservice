@@ -17,7 +17,7 @@ public class UserAccessController {
 
     private final UserAccessService service;
 
-    @GetMapping("/me")
+    @GetMapping("/access/my-permissions")
     @PreAuthorize("isAuthenticated()")
     public Mono<UserAccessService.UserAccess> me(Authentication auth) {
         return service.getAccess(auth.getName()); // must be the Firebase UID

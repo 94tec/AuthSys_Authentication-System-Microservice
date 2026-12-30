@@ -124,6 +124,7 @@ public class SecurityConfig {
 
                         // customer portal: enquiries, quotes, payment claims, payment details (/api/me/**)
                         .pathMatchers("/api/me/**").hasAnyRole(SIGNED_IN)
+                        .pathMatchers(HttpMethod.GET, "/api/access/my-permissions").authenticated()
 
                         // customer bookings (the rule that was missing: "My bookings" 403)
                         .pathMatchers(HttpMethod.GET, "/api/bookings/me", "/api/bookings/me/**").hasAnyRole(SIGNED_IN)
