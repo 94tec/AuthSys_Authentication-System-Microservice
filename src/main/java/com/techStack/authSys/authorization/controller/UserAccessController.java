@@ -10,6 +10,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import reactor.core.publisher.Mono;
 
+import java.util.List;
+
 @RestController
 @RequestMapping("/api")
 @RequiredArgsConstructor
@@ -19,13 +21,15 @@ public class UserAccessController {
 
     @GetMapping("/access/my-permissions")
     @PreAuthorize("isAuthenticated()")
-    public Mono<UserAccessService.UserAccess> me(Authentication auth) {
-        return service.getAccess(auth.getName()); // must be the Firebase UID
+    public Mono<UserAccessService.UserAccess> myPermissions(Authentication auth) {
+        List<String> tokenRoles = auth.getAuthorities().stream()
+                .map(a -> a.getAuthority())
+                .filter(a -> a.startsWith("ROLE_"))
+                .toList();
+        return service.getAccess(auth.getName(), tokenRoles);
     }
 
-    @GetMapping("/admin/users/{userId}/permissions")
-    @PreAuthorize("hasAnyRole('ADMIN','SUPER_ADMIN')")
     public Mono<UserAccessService.UserAccess> forUser(@PathVariable String userId) {
-        return service.getAccess(userId);
+        return service.getAccess(userId, List.of());
     }
 }
