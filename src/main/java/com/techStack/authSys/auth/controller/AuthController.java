@@ -24,6 +24,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.context.ReactiveSecurityContextHolder;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
@@ -679,6 +680,7 @@ public class AuthController {
             )
     })
     @GetMapping("/me")
+    @PreAuthorize("isAuthenticated()")
     public Mono<ResponseEntity<ApiResponse<User>>> getCurrentUser() {
         Instant requestTime = clock.instant();
 

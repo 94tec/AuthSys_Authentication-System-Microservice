@@ -123,6 +123,7 @@ public class SecurityConfig {
                         .pathMatchers(HttpMethod.POST, "/api/tours/*/enquiries").authenticated()
 
                         // customer portal: enquiries, quotes, payment claims, payment details (/api/me/**)
+                        .pathMatchers(HttpMethod.GET, "/api/auth/me").authenticated()
                         .pathMatchers("/api/me/**").hasAnyRole(SIGNED_IN)
                         .pathMatchers(HttpMethod.GET, "/api/access/my-permissions").authenticated()
 
