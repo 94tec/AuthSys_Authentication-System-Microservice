@@ -151,6 +151,7 @@ public class SecurityConfig {
 
                         // enquiry queue is worked by more than ADMIN: must precede /api/admin/**
                         .pathMatchers("/api/admin/enquiries/**").hasAnyRole("SUPER_ADMIN", "ADMIN", "MANAGER", "OPERATOR")
+                        .pathMatchers("/api/admin/whatsapp-enquiries").hasAnyRole("SUPER_ADMIN", "ADMIN", "MANAGER", "OPERATOR")
 
                         // money-moving booking actions: ADMIN only until these endpoints are removed
                         .pathMatchers(HttpMethod.POST, "/api/bookings/*/payments", "/api/bookings/*/confirm")
