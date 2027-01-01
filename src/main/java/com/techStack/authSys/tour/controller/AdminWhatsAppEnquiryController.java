@@ -1,5 +1,6 @@
 package com.techStack.authSys.tour.controller;
 
+import com.techStack.authSys.auth.context.CustomUserDetails;
 import com.techStack.authSys.common.exception.ResourceNotFoundException;
 import com.techStack.authSys.tour.models.PreferredContact;
 import com.techStack.authSys.tour.models.Tour;
@@ -13,6 +14,8 @@ import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.ReactiveSecurityContextHolder;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
@@ -43,30 +46,79 @@ public class AdminWhatsAppEnquiryController {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    @PreAuthorize("hasRole('ADMIN')")
-    public Mono<Map<String, Object>> create(@Valid @RequestBody Request r) {
-        return Mono.fromCallable(() -> transaction.execute(status -> {
-            Tour tour = tours.findByIdAndDeletedFalse(r.tourId())
-                    .orElseThrow(() -> new ResourceNotFoundException(
-                            HttpStatus.NOT_FOUND, "Tour not found: " + r.tourId()));
+    @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN', 'MANAGER', 'OPERATOR')")
+    public Mono<Map<String, Object>> create(@Valid @RequestBody Request request) {
 
-            TourEnquiry saved = enquiries.save(TourEnquiry.builder()
-                    .tour(tour)
-                    .userId("manual:" + UUID.randomUUID()) // no login account
-                    .fullName(r.fullName().trim())
-                    .email(r.email().trim().toLowerCase(Locale.ROOT))
-                    .phone(r.phone().trim())
-                    .preferredContact(PreferredContact.WHATSAPP)
-                    .preferredDate(r.preferredDate())
-                    .groupSizeAdults(r.adults())
-                    .groupSizeChildren(r.children())
-                    .requirements(r.requirements())
-                    .source("whatsapp-manual")
-                    .utmSource("whatsapp")
-                    .consent(true)
-                    .build());
+        return ReactiveSecurityContextHolder.getContext()
+                .switchIfEmpty(Mono.error(
+                        new org.springframework.security.authentication.AuthenticationCredentialsNotFoundException(
+                                "Authentication is required"
+                        )
+                ))
+                .map(context -> context.getAuthentication())
+                .filter(authentication ->
+                        authentication != null && authentication.isAuthenticated()
+                )
+                .switchIfEmpty(Mono.error(
+                        new org.springframework.security.authentication.AuthenticationCredentialsNotFoundException(
+                                "Authenticated staff member not found"
+                        )
+                ))
+                .flatMap(authentication -> {
 
-            return Map.<String, Object>of("id", saved.getId());
-        })).subscribeOn(Schedulers.boundedElastic());
+                    Object principal = authentication.getPrincipal();
+
+                    if (!(principal instanceof CustomUserDetails userDetails)) {
+                        return Mono.error(new IllegalStateException(
+                                "Expected CustomUserDetails but received: "
+                                        + principal.getClass().getName()
+                        ));
+                    }
+
+                    String staffId = userDetails.getUserId();
+
+                    if (staffId == null || staffId.isBlank()) {
+                        return Mono.error(new IllegalStateException(
+                                "Authenticated staff UID is missing"
+                        ));
+                    }
+
+                    return Mono.fromCallable(() -> transaction.execute(status -> {
+
+                        Tour tour = tours.findByIdAndDeletedFalse(request.tourId())
+                                .orElseThrow(() -> new ResourceNotFoundException(
+                                        HttpStatus.NOT_FOUND,
+                                        "Tour not found: " + request.tourId()
+                                ));
+
+                        TourEnquiry enquiry = TourEnquiry.builder()
+                                .tour(tour)
+                                .userId("manual:" + UUID.randomUUID())
+                                .fullName(request.fullName().trim())
+                                .email(request.email().trim().toLowerCase(Locale.ROOT))
+                                .phone(request.phone().trim())
+                                .preferredContact(PreferredContact.WHATSAPP)
+                                .preferredDate(request.preferredDate())
+                                .groupSizeAdults(request.adults())
+                                .groupSizeChildren(request.children())
+                                .requirements(request.requirements())
+                                .source("whatsapp-manual")
+                                .utmSource("whatsapp")
+                                .consent(true)
+                                .build();
+
+                        // BaseEntity audit fields
+                        enquiry.setCreatedBy(staffId);
+                        enquiry.setLastModifiedBy(staffId);
+
+                        TourEnquiry saved = enquiries.save(enquiry);
+
+                        return Map.<String, Object>of(
+                                "id", saved.getId(),
+                                "createdBy", saved.getCreatedBy()
+                        );
+
+                    })).subscribeOn(Schedulers.boundedElastic());
+                });
     }
 }
