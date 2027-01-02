@@ -35,7 +35,7 @@ public class TourEnquiry extends BaseEntity {
     private Tour tour;
 
     /** Firebase UID of the submitter — matches CustomUserDetails.getUserId(), NOT a Postgres UUID. */
-    @Column(name = "user_id", nullable = false, updatable = false, length = 128)
+    @Column(name = "user_id", nullable = false, length = 128)
     private String userId;
 
     @Column(name = "full_name", nullable = false, length = 120)
